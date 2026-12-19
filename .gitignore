@@ -11,3 +11,4 @@ venv/
 *.sqlite3
 instance/
 
+data/mahasiswa.csv
