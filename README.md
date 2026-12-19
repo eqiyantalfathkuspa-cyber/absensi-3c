@@ -34,8 +34,9 @@ python app.py
 ```
 
 `create-admin` meminta password secara interaktif (minimal 12 karakter). Server tersedia di `http://127.0.0.1:5000`; buka alamat itu untuk halaman mahasiswa/admin. Health check: `GET /api/v1/health`.
+Setelah migrasi, reset password admin dari terminal interaktif dengan `python manage.py reset-password --username komti`. Password baru diminta dua kali; semua sesi admin lama otomatis tidak berlaku. Admin yang sudah login juga dapat mengganti password melalui tombol **Ganti password**.
 
-Isi `data/mahasiswa.csv` dengan daftar mahasiswa sebenarnya sebelum seed. Seed aman dijalankan berulang kali. Koordinat lokasi kelas belum disetel; admin harus mengisinya di Kelola sebelum absensi dapat diterima.
+Isi `data/mahasiswa.csv` dengan daftar mahasiswa sebenarnya sebelum seed. Jika file itu belum tersedia, seed memakai `data/mahasiswa.example.csv` dan mencatat peringatan; CSV contoh kosong sehingga tidak menambahkan mahasiswa. Seed aman dijalankan berulang kali. Koordinat lokasi kelas belum disetel; admin harus mengisinya di Kelola sebelum absensi dapat diterima.
 
 ## Uji dari HP melalui Cloudflare Quick Tunnel
 Jalankan backend lokal seperti di atas. Di terminal kedua:

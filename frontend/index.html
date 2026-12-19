@@ -153,6 +153,7 @@
     .checkbox-row { display: flex; align-items: center; gap: 10px; margin: 12px 0; font-weight: 700; }
     .code-card { margin: 16px 0; border: 3px solid var(--ink); border-radius: 16px; padding: 20px; background: var(--yellow); color: #111; text-align: center; }
     .code-card .code { font: 400 clamp(58px, 17vw, 104px)/1 Anton, Impact, sans-serif; letter-spacing: .13em; }
+    .password-panel { margin: 12px 0; }
     footer { border-top: 2px solid var(--ink); padding: 16px 0 20px; background: var(--ink); color: var(--bg); text-align: center; }
     footer p { margin: 0; font-size: 12px; }
     footer a { display: inline-block; margin-top: 8px; color: var(--bg); font-size: 12px; font-weight: 700; }
@@ -263,8 +264,23 @@
       <div id="admin-workspace" hidden>
         <div class="row">
           <p id="admin-who" class="subtle"></p>
+          <button class="button secondary small" id="admin-change-password-open" type="button">Ganti password</button>
           <button class="button secondary small" id="admin-logout" type="button">Keluar</button>
         </div>
+        <form id="admin-password-form" class="box password-panel" hidden>
+          <h3>Ganti password</h3>
+          <label for="admin-current-password">Password saat ini</label>
+          <input id="admin-current-password" type="password" autocomplete="current-password" required>
+          <label for="admin-new-password">Password baru (minimal 12 karakter)</label>
+          <input id="admin-new-password" type="password" autocomplete="new-password" minlength="12" required>
+          <label for="admin-confirm-password">Ulangi password baru</label>
+          <input id="admin-confirm-password" type="password" autocomplete="new-password" minlength="12" required>
+          <p>
+            <button class="button" id="admin-change-password-submit" type="submit">Simpan password</button>
+            <button class="button secondary small" id="admin-change-password-cancel" type="button">Batal</button>
+          </p>
+          <div class="msg" id="admin-password-message" role="status" aria-live="polite" hidden></div>
+        </form>
         <nav class="admin-tabs" aria-label="Menu admin">
           <button type="button" data-admin-tab="sessions">Sesi</button>
           <button type="button" data-admin-tab="rekap">Rekap</button>

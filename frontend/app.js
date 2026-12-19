@@ -411,6 +411,7 @@
     state.admin = admin;
     $("#admin-login").hidden = Boolean(admin);
     $("#admin-workspace").hidden = !admin;
+    $("#admin-password-form").hidden = true;
     $("#admin-who").textContent = admin ? `${admin.username} · ${admin.role}` : "";
     $("#admin-manage-tab").hidden = !admin || !["komti", "superadmin"].includes(admin.role);
     if (admin) {
@@ -468,6 +469,41 @@
     }
     state.csrf = "";
     setAdminState(null);
+  });
+
+  $("#admin-change-password-open").addEventListener("click", () => {
+    $("#admin-password-form").hidden = false;
+    $("#admin-current-password").focus();
+  });
+  $("#admin-change-password-cancel").addEventListener("click", () => {
+    $("#admin-password-form").reset();
+    $("#admin-password-form").hidden = true;
+    clearMessage($("#admin-password-message"));
+  });
+  $("#admin-password-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const currentPassword = $("#admin-current-password").value;
+    const newPassword = $("#admin-new-password").value;
+    if (newPassword !== $("#admin-confirm-password").value) {
+      message($("#admin-password-message"), "Konfirmasi password baru tidak cocok.");
+      return;
+    }
+    const button = $("#admin-change-password-submit");
+    button.disabled = true;
+    clearMessage($("#admin-password-message"));
+    try {
+      const result = await api("/admin/password", {
+        method: "POST",
+        csrf: true,
+        body: { current_password: currentPassword, new_password: newPassword },
+      });
+      $("#admin-password-form").reset();
+      message($("#admin-password-message"), result.message, "ok");
+    } catch (error) {
+      message($("#admin-password-message"), friendly(error));
+    } finally {
+      button.disabled = false;
+    }
   });
 
   function selectAdminTab(name) {
