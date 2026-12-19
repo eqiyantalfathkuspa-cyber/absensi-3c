@@ -1,0 +1,15 @@
+{
+  "term": {"name": "Semester Ganjil 2026/2027", "class": "3C", "institution": "FH UMPR", "meetings_per_course": 18},
+  "location": {"name": "Ruang kelas FH UMPR", "lat": null, "lng": null, "radius_m": 200, "note": "Isi koordinat ruang kelas sebelum dipakai"},
+  "courses": [
+    {"code": "243WP09014", "name": "Hukum Pemerintahan Daerah", "sks": 2, "day": "Senin", "time": "10.00-11.40", "room": "FH 3", "lecturer": "Faridh Kurniawan, S.H., M.H"},
+    {"code": "241WP09011", "name": "Hukum Tata Negara", "sks": 3, "day": "Senin", "time": "13.00-15.30", "room": "FH 3", "lecturer": "Dr. Muhammad Wahdini, S.H., M.H"},
+    {"code": "243WP09012", "name": "Hukum Lingkungan", "sks": 3, "day": "Selasa", "time": "10.00-12.30", "room": "FH 2", "lecturer": "Mariaty, S.Hut., M.P"},
+    {"code": "243WP09009", "name": "Hukum Siber", "sks": 2, "day": "Rabu", "time": "10.00-11.40", "room": "FH 3", "lecturer": "Prof. Dr. Chandra Anugrah Putra, M.I.Kom / Dr. Muhammad Noor Fitriyanto, M.Pd"},
+    {"code": "241WF01003", "name": "Filsafat Hukum", "sks": 2, "day": "Rabu", "time": "13.00-14.40", "room": "FH 5", "lecturer": "Dr. Anis Nizar, Lc., M.H"},
+    {"code": "243WP09013", "name": "Hukum Agraria", "sks": 3, "day": "Kamis", "time": "07.30-09.30", "room": "FH 3", "lecturer": "Assoc. Prof. Dr. Achmadi, S.H., M.H"},
+    {"code": "241WI00003", "name": "Kemuhammadiyahan III", "sks": 2, "day": "Kamis", "time": "10.00-11.40", "room": "FH 1", "lecturer": "Ardi Akbar Tanjung, S.H., M.H", "needs_verification": "Muncul juga Jumat 13.00-15.30 (3 SKS) dengan kode sama"},
+    {"code": "243WI00004", "name": "IAD", "sks": 3, "day": "Jumat", "time": "13.00-14.40", "room": "FH 3", "lecturer": "Muhammad Azhari, M.Si"},
+    {"code": null, "name": "Hukum Internasional", "sks": null, "day": null, "time": null, "room": null, "lecturer": null, "needs_verification": "Tidak terdaftar sebagai kelas 3C di jadwal; konfirmasi atau ganti"}
+  ]
+}

@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f3f1ea">
+  <title>Absensi Kelas 3C FH UMPR</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap">
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f3f1ea;
+      --card: #fff;
+      --ink: #0a0a12;
+      --mut: #505464;
+      --blue: #2058eb;
+      --sky: #d7eaff;
+      --yellow: #ffe14d;
+      --ok: #087c38;
+      --bad: #b42318;
+      --shadow: #0a0a12;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0b0d14;
+      --card: #141826;
+      --ink: #f2f4fa;
+      --mut: #b0b8ca;
+      --blue: #79a0ff;
+      --sky: #1b2a52;
+      --yellow: #ffe14d;
+      --ok: #36c879;
+      --bad: #ff746c;
+      --shadow: #2563ff;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        color-scheme: dark;
+        --bg: #0b0d14;
+        --card: #141826;
+        --ink: #f2f4fa;
+        --mut: #b0b8ca;
+        --blue: #79a0ff;
+        --sky: #1b2a52;
+        --shadow: #2563ff;
+      }
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 72px; }
+    body {
+      margin: 0;
+      max-width: 100%;
+      overflow-x: hidden;
+      background: var(--bg);
+      color: var(--ink);
+      font: 15px/1.55 "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    button, input, select, textarea { font: inherit; }
+    button { color: inherit; }
+    .wrap { width: min(100% - 32px, 960px); margin-inline: auto; }
+    .display, h1, h2, .number { font-family: Anton, Impact, "Arial Narrow", sans-serif; font-weight: 400; text-transform: uppercase; }
+    .topbar { position: sticky; top: 0; z-index: 5; border-bottom: 2px solid var(--ink); background: var(--bg); }
+    .topbar-inner { min-height: 58px; display: flex; align-items: center; gap: 12px; }
+    .logo { display: flex; align-items: center; gap: 8px; margin-right: auto; color: var(--ink); text-decoration: none; font: 400 15px/1 Anton, Impact, sans-serif; text-transform: uppercase; }
+    .logo-mark { display: grid; width: 34px; height: 34px; place-items: center; border: 2px solid var(--ink); border-radius: 8px; background: var(--blue); color: #fff; font-size: 20px; }
+    nav { display: flex; max-width: 100%; gap: 6px; overflow-x: auto; }
+    nav button, #theme-toggle { flex: 0 0 auto; border: 2px solid var(--ink); border-radius: 999px; padding: 7px 13px; background: var(--card); cursor: pointer; font-weight: 800; white-space: nowrap; }
+    nav button.on { background: var(--ink); color: var(--bg); }
+    .view { padding: 22px 0 40px; }
+    [hidden] { display: none !important; }
+    .hero { padding: 20px 0 10px; }
+    .tag { display: inline-block; margin: 0; padding: 3px 12px; border: 2px solid var(--ink); border-radius: 999px; background: var(--yellow); color: #111; font-size: 12px; font-weight: 800; }
+    h1 { margin: 14px 0; font-size: clamp(54px, 15vw, 112px); line-height: .96; }
+    h1 em { color: var(--blue); font-style: normal; }
+    h2 { margin: 24px 0 12px; font-size: 30px; }
+    h3 { margin: 0 0 10px; font-size: 18px; }
+    .lead { max-width: 500px; color: var(--mut); font-size: 16px; }
+    .button {
+      min-height: 44px;
+      border: 2px solid var(--ink);
+      border-radius: 12px;
+      padding: 10px 16px;
+      background: var(--blue);
+      color: #fff;
+      box-shadow: 3px 3px 0 var(--shadow);
+      cursor: pointer;
+      font-weight: 800;
+    }
+    .button:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible {
+      outline: 3px solid var(--yellow);
+      outline-offset: 2px;
+    }
+    .button:disabled { opacity: .48; box-shadow: none; cursor: not-allowed; }
+    .button.secondary { background: var(--card); color: var(--ink); }
+    .button.danger { background: var(--bad); color: #fff; }
+    .button.small { min-height: 36px; padding: 6px 10px; box-shadow: 2px 2px 0 var(--shadow); font-size: 13px; }
+    .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 24px 0; }
+    .box, .service {
+      min-width: 0;
+      border: 2px solid var(--ink);
+      border-radius: 14px;
+      padding: 16px;
+      background: var(--card);
+      box-shadow: 4px 4px 0 var(--shadow);
+    }
+    .stats .box { text-align: center; }
+    .number { color: var(--blue); font-size: clamp(36px, 9vw, 56px); line-height: 1; }
+    .muted, small { color: var(--mut); }
+    .service-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 14px; }
+    .service { display: block; color: var(--ink); text-decoration: none; }
+    .service b { display: block; font: 400 22px Anton, Impact, sans-serif; text-transform: uppercase; }
+    .step { display: flex; align-items: baseline; gap: 12px; margin: 20px 0 8px; }
+    .step .number { font-size: 34px; }
+    label { display: block; margin: 12px 0 5px; color: var(--mut); font-size: 12px; font-weight: 800; text-transform: uppercase; }
+    input, select, textarea {
+      width: 100%;
+      min-height: 44px;
+      border: 2px solid var(--ink);
+      border-radius: 10px;
+      padding: 9px 11px;
+      background: var(--card);
+      color: var(--ink);
+    }
+    input[type="checkbox"] { width: 22px; min-height: 22px; accent-color: var(--blue); }
+    .row { display: flex; align-items: end; gap: 10px; }
+    .row > * { min-width: 0; flex: 1; }
+    .loc { min-height: 48px; border: 2px solid var(--ink); border-radius: 12px; padding: 10px 12px; background: var(--sky); font-weight: 700; }
+    .loc.ok { background: var(--ok); color: #fff; }
+    .loc.no { background: var(--bad); color: #fff; }
+    canvas { display: block; width: 100%; height: 170px; border: 2px solid var(--ink); border-radius: 12px; background: #fff; touch-action: none; }
+    .msg { display: none; margin-top: 12px; border: 2px solid var(--ink); border-radius: 12px; padding: 12px; font-weight: 800; overflow-wrap: anywhere; }
+    .msg.ok, .msg.no { display: block; }
+    .msg.ok { background: var(--ok); color: #fff; }
+    .msg.no { background: var(--bad); color: #fff; }
+    .subtle { color: var(--mut); font-size: 13px; }
+    .admin-tabs { display: flex; gap: 8px; overflow-x: auto; padding: 4px 3px 8px; }
+    .admin-tabs button { flex: 0 0 auto; border: 2px solid var(--ink); border-radius: 999px; padding: 8px 14px; background: var(--card); cursor: pointer; font-weight: 800; }
+    .admin-tabs button.on { background: var(--ink); color: var(--bg); }
+    .table-wrap { width: 100%; max-width: 100%; overflow: auto; border: 2px solid var(--ink); border-radius: 12px; background: var(--card); }
+    table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { min-width: 74px; padding: 6px; border-bottom: 1px solid color-mix(in srgb, var(--ink) 24%, transparent); text-align: center; white-space: nowrap; }
+    th { position: sticky; top: 0; background: var(--ink); color: var(--bg); font: 400 16px Anton, Impact, sans-serif; }
+    th:first-child, td:first-child { position: sticky; left: 0; z-index: 1; min-width: 150px; background: var(--card); color: var(--ink); text-align: left; }
+    th:first-child { z-index: 2; background: var(--ink); color: var(--bg); }
+    .status-select { min-width: 82px; min-height: 36px; padding: 4px; font-size: 12px; }
+    .signature-link { display: block; margin: 5px auto 0; border: 1px solid var(--ink); border-radius: 6px; padding: 2px 6px; background: var(--yellow); color: #111; cursor: pointer; font-size: 11px; font-weight: 800; }
+    .manage-list { display: grid; gap: 8px; margin-top: 12px; }
+    .manage-row, .session-row { display: flex; min-width: 0; align-items: center; gap: 8px; border: 1px solid var(--ink); border-radius: 10px; padding: 8px; }
+    .manage-row span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+    .session-row { align-items: flex-start; flex-direction: column; }
+    .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
+    .form-grid .wide { grid-column: 1 / -1; }
+    .checkbox-row { display: flex; align-items: center; gap: 10px; margin: 12px 0; font-weight: 700; }
+    .code-card { margin: 16px 0; border: 3px solid var(--ink); border-radius: 16px; padding: 20px; background: var(--yellow); color: #111; text-align: center; }
+    .code-card .code { font: 400 clamp(58px, 17vw, 104px)/1 Anton, Impact, sans-serif; letter-spacing: .13em; }
+    footer { border-top: 2px solid var(--ink); padding: 16px 0 20px; background: var(--ink); color: var(--bg); text-align: center; }
+    footer p { margin: 0; font-size: 12px; }
+    footer a { display: inline-block; margin-top: 8px; color: var(--bg); font-size: 12px; font-weight: 700; }
+    dialog { width: min(92vw, 540px); border: 2px solid var(--ink); border-radius: 14px; padding: 18px; background: var(--card); color: var(--ink); }
+    dialog::backdrop { background: rgb(0 0 0 / 70%); }
+    dialog img { display: block; max-width: 100%; max-height: 65vh; margin: 10px auto; background: #fff; }
+    @media (max-width: 620px) {
+      .wrap { width: min(100% - 24px, 960px); }
+      .topbar-inner { min-height: 54px; flex-wrap: wrap; padding: 8px 0; }
+      nav { order: 3; width: 100%; }
+      #theme-toggle { min-height: 40px; }
+      .row { align-items: stretch; flex-direction: column; }
+      .stats { gap: 8px; }
+      .box { padding: 12px; }
+      .manage-row { flex-wrap: wrap; }
+      .manage-row span { flex-basis: 100%; }
+      .form-grid { grid-template-columns: 1fr; }
+      .form-grid .wide { grid-column: auto; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="logo" href="#home" aria-label="Absensi kelas 3C, beranda">
+        <span class="logo-mark">A</span><span>Absensi<br>3C</span>
+      </a>
+      <nav aria-label="Navigasi publik">
+        <button type="button" data-view="home">Beranda</button>
+        <button type="button" data-view="attend">Absen</button>
+      </nav>
+      <button id="theme-toggle" type="button" aria-label="Ganti tema">◐</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="view" id="view-home">
+      <div class="hero">
+        <p class="tag" id="semester-label">Memuat semester…</p>
+        <h1>Hadir<br><em>tercatat</em><br>terbukti.</h1>
+        <p class="lead">Absen kelas lewat lokasi dan tanda tangan. Ringan, jelas, dan siap digunakan dari HP.</p>
+        <button class="button" type="button" data-go="attend">Mulai absen →</button>
+      </div>
+      <div class="stats">
+        <div class="box"><div class="number" id="course-count">—</div><small>Mata kuliah</small></div>
+        <div class="box"><div class="number" id="student-count">—</div><small>Mahasiswa terdaftar</small></div>
+      </div>
+      <h2>Layanan</h2>
+      <div class="service-grid">
+        <a class="service" href="#attend"><span aria-hidden="true">📍</span><b>Absen</b><span class="subtle">Pilih sesi, cek lokasi, tanda tangan, lalu kirim.</span></a>
+      </div>
+    </section>
+
+    <section class="view" id="view-attend" hidden>
+      <h2>Absen kelas</h2>
+      <p class="subtle">Lokasi hanya digunakan saat mengirim absensi. Data lokasi mentah tidak disimpan.</p>
+      <form id="attendance-form">
+        <div class="step"><span class="number">01</span><b>Pilih sesi terbuka</b></div>
+        <select id="open-session" required aria-label="Sesi absensi terbuka">
+          <option value="">Memuat sesi…</option>
+        </select>
+        <p class="subtle" id="public-countdown" aria-live="polite">Pilih sesi untuk melihat waktu penutupan.</p>
+        <button class="button secondary small" id="refresh-sessions" type="button">Muat ulang sesi</button>
+
+        <div class="step"><span class="number">02</span><b>Pilih nama</b></div>
+        <select id="student-name" required aria-label="Nama mahasiswa">
+          <option value="">Memuat daftar mahasiswa…</option>
+        </select>
+        <p class="subtle" id="student-empty" hidden>Daftar mahasiswa belum tersedia. Hubungi admin kelas.</p>
+
+        <div class="step"><span class="number">03</span><b>Kode sesi</b></div>
+        <div id="session-code-field">
+          <label for="session-code">Masukkan kode 6 digit dari dosen</label>
+          <input id="session-code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000">
+        </div>
+
+        <div class="step"><span class="number">04</span><b>Cek lokasi</b></div>
+        <div class="loc" id="location-status" aria-live="polite">Lokasi belum dicek.</div>
+        <p><button class="button secondary small" id="check-location" type="button">Cek / coba ulang lokasi</button></p>
+
+        <div class="step"><span class="number">05</span><b>Tanda tangan</b></div>
+        <canvas id="signature-pad" aria-label="Area tanda tangan, gambar dengan jari atau mouse"></canvas>
+        <p><button class="button secondary small" id="clear-signature" type="button">Hapus tanda tangan</button></p>
+        <button class="button" id="submit-attendance" type="submit" disabled>Kirim absensi</button>
+      </form>
+      <div class="msg" id="public-message" role="status" aria-live="polite" hidden></div>
+    </section>
+
+    <section class="view" id="view-admin" hidden>
+      <h2>Admin kelas</h2>
+      <div id="admin-login">
+        <div class="box">
+          <p class="subtle">Login komti atau dosen untuk membuka panel pengelolaan.</p>
+          <form id="admin-login-form">
+            <label for="admin-username">Username</label>
+            <input id="admin-username" name="username" autocomplete="username" required>
+            <label for="admin-password">Password</label>
+            <input id="admin-password" name="password" type="password" autocomplete="current-password" required>
+            <p><button class="button" id="admin-login-submit" type="submit">Masuk</button></p>
+          </form>
+          <div class="msg" id="admin-login-message" role="status" aria-live="polite" hidden></div>
+        </div>
+      </div>
+
+      <div id="admin-workspace" hidden>
+        <div class="row">
+          <p id="admin-who" class="subtle"></p>
+          <button class="button secondary small" id="admin-logout" type="button">Keluar</button>
+        </div>
+        <nav class="admin-tabs" aria-label="Menu admin">
+          <button type="button" data-admin-tab="sessions">Sesi</button>
+          <button type="button" data-admin-tab="rekap">Rekap</button>
+          <button type="button" id="admin-manage-tab" data-admin-tab="manage">Kelola</button>
+        </nav>
+
+        <section class="admin-panel" id="admin-panel-sessions">
+          <div class="box">
+            <h3>Buka sesi absensi</h3>
+            <form id="admin-session-form">
+              <label for="admin-course">Mata kuliah</label>
+              <select id="admin-course" required><option value="">Pilih mata kuliah</option></select>
+              <div class="form-grid">
+                <div>
+                  <label for="admin-meeting">Pertemuan</label>
+                  <input id="admin-meeting" type="number" min="1" max="18" value="1" required>
+                </div>
+                <div>
+                  <label for="admin-duration">Durasi (menit)</label>
+                  <input id="admin-duration" type="number" min="1" max="120" value="30" required>
+                </div>
+              </div>
+              <p><button class="button" id="open-admin-session" type="submit">Buka sesi</button></p>
+            </form>
+            <div class="code-card" id="session-code-once" hidden>
+              <div class="subtle">KODE SESI · TAMPILKAN DI KELAS</div>
+              <div class="code" id="session-code-value"></div>
+              <div id="admin-session-countdown"></div>
+            </div>
+            <button class="button danger" id="close-admin-session" type="button" disabled>Tutup sesi</button>
+          </div>
+          <h3 style="margin-top:24px">Daftar sesi</h3>
+          <div id="admin-session-list" class="manage-list"></div>
+        </section>
+
+        <section class="admin-panel" id="admin-panel-rekap" hidden>
+          <label for="rekap-course">Mata kuliah</label>
+          <select id="rekap-course"><option value="">Pilih mata kuliah</option></select>
+          <p><button class="button secondary small" id="download-csv" type="button">Unduh CSV</button></p>
+          <div class="table-wrap">
+            <table id="admin-rekap-table" aria-label="Matriks rekap kehadiran"></table>
+          </div>
+        </section>
+
+        <section class="admin-panel" id="admin-panel-manage" hidden>
+          <div class="box">
+            <h3>Mata kuliah</h3>
+            <form id="course-form">
+              <input id="course-id" type="hidden">
+              <div class="form-grid">
+                <div><label for="course-name">Nama</label><input id="course-name" required></div>
+                <div><label for="course-code">Kode</label><input id="course-code"></div>
+                <div><label for="course-sks">SKS</label><input id="course-sks" type="number" min="1"></div>
+                <div><label for="course-lecturer">Dosen</label><input id="course-lecturer"></div>
+                <div><label for="course-day">Hari</label><input id="course-day"></div>
+                <div><label for="course-time">Waktu</label><input id="course-time"></div>
+                <div class="wide"><label for="course-room">Ruang</label><input id="course-room"></div>
+              </div>
+              <p><button class="button" id="course-save" type="submit">Tambah mata kuliah</button>
+                <button class="button secondary small" id="course-cancel" type="button">Batal ubah</button></p>
+            </form>
+            <div id="course-list" class="manage-list"></div>
+          </div>
+
+          <div class="box" style="margin-top:18px">
+            <h3>Mahasiswa</h3>
+            <form id="student-form">
+              <div class="form-grid">
+                <div><label for="new-student-name">Nama</label><input id="new-student-name" required></div>
+                <div><label for="new-student-nim">NIM (opsional)</label><input id="new-student-nim"></div>
+              </div>
+              <p><button class="button" type="submit">Tambah mahasiswa</button></p>
+            </form>
+            <form id="bulk-students">
+              <label for="student-lines">Tempel nama mahasiswa (satu nama per baris)</label>
+              <textarea id="student-lines" rows="5"></textarea>
+              <p><button class="button secondary small" type="submit">Tambah daftar</button></p>
+            </form>
+            <div id="student-list" class="manage-list"></div>
+          </div>
+
+          <div class="box" style="margin-top:18px">
+            <h3>Lokasi kelas</h3>
+            <form id="location-form">
+              <input id="location-id" type="hidden">
+              <label for="location-name">Nama lokasi</label>
+              <input id="location-name" required>
+              <div class="form-grid">
+                <div><label for="location-lat">Latitude</label><input id="location-lat" type="number" step="any" placeholder="Belum diatur"></div>
+                <div><label for="location-lng">Longitude</label><input id="location-lng" type="number" step="any" placeholder="Belum diatur"></div>
+                <div><label for="location-radius">Radius (meter)</label><input id="location-radius" type="number" min="1" value="200" required></div>
+              </div>
+              <p><button class="button secondary small" id="use-current-location" type="button">Pakai lokasi saya</button></p>
+              <button class="button" type="submit">Simpan lokasi</button>
+            </form>
+          </div>
+
+          <div class="box" style="margin-top:18px">
+            <h3>Pengaturan absensi</h3>
+            <form id="setting-form">
+              <label class="checkbox-row"><input id="setting-require-code" type="checkbox"> Wajibkan kode sesi dari dosen</label>
+              <button class="button" type="submit">Simpan pengaturan</button>
+            </form>
+          </div>
+        </section>
+        <div class="msg" id="admin-message" role="status" aria-live="polite" hidden></div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <p>Absensi digital · Kelas 3C FH UMPR</p>
+      <a id="admin-link" href="#admin">Admin</a>
+    </div>
+  </footer>
+
+  <dialog id="signature-dialog" aria-label="Tanda tangan mahasiswa">
+    <h3>Tanda tangan absensi</h3>
+    <img id="signature-image" alt="Tanda tangan mahasiswa">
+    <button class="button secondary" id="close-signature" type="button">Tutup</button>
+  </dialog>
+
+  <script src="config.js"></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
