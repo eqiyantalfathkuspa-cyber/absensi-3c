@@ -84,18 +84,63 @@ def test_session_unique_course_meeting(app):
             db.session.commit()
 
 
-def test_seed_is_idempotent(app):
+def test_seed_is_idempotent(app, tmp_path):
+    student_csv = tmp_path / "mahasiswa.csv"
+    student_csv.write_text(
+        "no,nim,nama\n"
+        "1,UJI-001,Mahasiswa Tes Satu\n"
+        "2,UJI-002,Mahasiswa Tes Dua\n"
+        "3,UJI-003,Mahasiswa Tes Tiga\n",
+        encoding="utf-8",
+    )
     with app.app_context():
-        seed_database()
+        seed_database(student_csv=student_csv)
         first_counts = (
             Term.query.count(),
             Course.query.count(),
             Student.query.count(),
         )
-        seed_database()
+        seed_database(student_csv=student_csv)
         second_counts = (
             Term.query.count(),
             Course.query.count(),
             Student.query.count(),
         )
         assert first_counts == second_counts
+        assert Student.query.count() == 3
+        assert {
+            student.name for student in Student.query.all()
+        } == {
+            "Mahasiswa Tes Satu",
+            "Mahasiswa Tes Dua",
+            "Mahasiswa Tes Tiga",
+        }
+
+
+def test_seed_falls_back_to_example_csv_when_student_file_missing(
+    app, tmp_path, monkeypatch, caplog
+):
+    import seed
+
+    missing_csv = tmp_path / "mahasiswa.csv"
+    example_csv = tmp_path / "mahasiswa.example.csv"
+    example_csv.write_text(
+        "no,nim,nama\n"
+        "1,CONTOH-001,Mahasiswa Contoh Satu\n"
+        "2,CONTOH-002,Mahasiswa Contoh Dua\n"
+        "3,CONTOH-003,Mahasiswa Contoh Tiga\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(seed, "STUDENT_EXAMPLE_CSV", example_csv)
+
+    with app.app_context():
+        seed_database(student_csv=missing_csv)
+        assert {
+            student.name for student in Student.query.all()
+        } == {
+            "Mahasiswa Contoh Satu",
+            "Mahasiswa Contoh Dua",
+            "Mahasiswa Contoh Tiga",
+        }
+    assert str(missing_csv) in caplog.text
+    assert str(example_csv) in caplog.text

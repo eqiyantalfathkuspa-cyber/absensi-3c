@@ -11,7 +11,12 @@ from werkzeug.security import check_password_hash, generate_password_hash
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
-from admin_routes import _login_failures, _login_lock
+from admin_routes import (
+    _login_failures,
+    _login_lock,
+    _password_change_failures,
+    _password_change_lock,
+)
 from app import create_app
 from models import Admin, Attendance, AuditLog, Course, Location, Session, Student, Term, db
 
@@ -30,6 +35,8 @@ def app():
     with app.app_context():
         with _login_lock:
             _login_failures.clear()
+        with _password_change_lock:
+            _password_change_failures.clear()
         db.create_all()
         term = Term(name="Semester Uji", class_name="3C", meetings_per_course=3, is_active=True)
         db.session.add(term)
@@ -136,6 +143,7 @@ def logged_in_client(app, username="komti", password="password-yang-aman", base_
         ("GET", "/api/v1/admin/settings", {}),
         ("PATCH", "/api/v1/admin/settings", {"json": {"require_session_code": False}}),
         ("POST", "/api/v1/admin/logout", {}),
+        ("POST", "/api/v1/admin/password", {"json": {"current_password": "x", "new_password": "y"}}),
     ],
 )
 def test_admin_endpoints_require_login(app, method, path, kwargs):
@@ -417,3 +425,152 @@ def test_create_admin_uses_interactive_hash(app, monkeypatch):
         admin = Admin.query.filter_by(username="superadmin").one()
         assert admin.password_hash != "password-panjang-aman"
         assert check_password_hash(admin.password_hash, "password-panjang-aman")
+
+
+def test_reset_password_cli_invalidates_sessions_and_does_not_expose_password(
+    app, monkeypatch, capsys
+):
+    import manage
+
+    old_client, _headers, base_url = logged_in_client(app)
+    new_password = "password-reset-baru-aman"
+    monkeypatch.setattr(manage, "create_app", lambda: app)
+    answers = iter([new_password, new_password])
+    monkeypatch.setattr(manage.getpass, "getpass", lambda _prompt: next(answers))
+    monkeypatch.setattr(
+        manage.sys,
+        "argv",
+        ["manage.py", "reset-password", "--username", "komti"],
+    )
+
+    assert manage.main() == 0
+    output = capsys.readouterr().out
+    assert "berhasil direset" in output
+    assert new_password not in output
+    with old_client.session_transaction() as saved_session:
+        assert saved_session["password_version"] == 1
+    with app.app_context():
+        assert Admin.query.filter_by(username="komti").one().password_version == 2
+    assert old_client.get("/api/v1/admin/me", base_url=base_url).status_code == 401
+
+    with app.app_context():
+        admin = Admin.query.filter_by(username="komti").one()
+        assert admin.password_version == 2
+        assert check_password_hash(admin.password_hash, new_password)
+        audit = AuditLog.query.filter_by(action="admin.password.reset").one()
+        assert audit.admin_id == admin.id
+        assert audit.entity_type == "admin"
+        assert audit.entity_id == admin.id
+        assert new_password not in audit.before_json + audit.after_json
+        assert admin.password_hash not in audit.before_json + audit.after_json
+
+    client = app.test_client()
+    csrf_token = fetch_csrf(client, base_url)
+    old_password = "password-yang-aman"
+    old_login = client.post(
+        "/api/v1/admin/login",
+        base_url=base_url,
+        json={"username": "komti", "password": old_password},
+        headers={"X-CSRF-Token": csrf_token},
+    )
+    assert old_login.status_code == 401
+    assert old_password not in old_login.get_data(as_text=True)
+    assert new_password not in old_login.get_data(as_text=True)
+    new_login = client.post(
+        "/api/v1/admin/login",
+        base_url=base_url,
+        json={"username": "komti", "password": new_password},
+        headers={"X-CSRF-Token": csrf_token},
+    )
+    assert new_login.status_code == 200
+    assert old_password not in new_login.get_data(as_text=True)
+    assert new_password not in new_login.get_data(as_text=True)
+    assert "password_hash" not in new_login.get_data(as_text=True)
+
+
+def test_reset_password_cli_rejects_unknown_username_and_invalid_password(
+    app, monkeypatch, capsys
+):
+    import manage
+
+    monkeypatch.setattr(manage, "create_app", lambda: app)
+    monkeypatch.setattr(manage.sys, "argv", ["manage.py", "reset-password", "--username", "missing"])
+    assert manage.main() == 1
+    assert "Username tidak ditemukan" in capsys.readouterr().err
+
+    for answers, message_text in [
+        (["pendek", "pendek"], "minimal 12 karakter"),
+        (["password-valid-baru", "password-berbeda"], "tidak cocok"),
+    ]:
+        supplied = iter(answers)
+        monkeypatch.setattr(manage.getpass, "getpass", lambda _prompt: next(supplied))
+        with pytest.raises(ValueError, match=message_text):
+            manage.reset_password("komti")
+    with app.app_context():
+        admin = Admin.query.filter_by(username="komti").one()
+        assert admin.password_version == 1
+        assert AuditLog.query.count() == 0
+
+
+def test_self_service_password_change_requires_csrf_and_invalidates_other_sessions(app):
+    client, headers, base_url = logged_in_client(app)
+    stale_client, _stale_headers, _ = logged_in_client(app)
+    new_password = "password-perubahan-pribadi"
+
+    missing_csrf = client.post(
+        "/api/v1/admin/password",
+        base_url=base_url,
+        json={"current_password": "password-yang-aman", "new_password": new_password},
+    )
+    assert missing_csrf.status_code == 403
+    weak_password = client.post(
+        "/api/v1/admin/password",
+        base_url=base_url,
+        json={"current_password": "password-yang-aman", "new_password": "pendek"},
+        headers=headers,
+    )
+    assert weak_password.status_code == 400
+    assert weak_password.get_json()["error"] == "password_tidak_valid"
+
+    changed = client.post(
+        "/api/v1/admin/password",
+        base_url=base_url,
+        json={"current_password": "password-yang-aman", "new_password": new_password},
+        headers=headers,
+    )
+    assert changed.status_code == 200
+    assert new_password not in changed.get_data(as_text=True)
+    assert client.get("/api/v1/admin/me", base_url=base_url).status_code == 200
+    assert stale_client.get("/api/v1/admin/me", base_url=base_url).status_code == 401
+
+    with app.app_context():
+        admin = Admin.query.filter_by(username="komti").one()
+        assert admin.password_version == 2
+        assert check_password_hash(admin.password_hash, new_password)
+        audit = AuditLog.query.filter_by(action="admin.password.changed").one()
+        assert audit.admin_id == admin.id
+        assert new_password not in audit.before_json + audit.after_json
+        assert admin.password_hash not in audit.before_json + audit.after_json
+
+
+def test_self_service_password_change_rate_limit(app):
+    client, headers, base_url = logged_in_client(app)
+    payload = {
+        "current_password": "password-salah",
+        "new_password": "password-baru-yang-aman",
+    }
+    for _ in range(5):
+        response = client.post(
+            "/api/v1/admin/password",
+            base_url=base_url,
+            json=payload,
+            headers=headers,
+        )
+        assert response.status_code == 401
+    limited = client.post(
+        "/api/v1/admin/password",
+        base_url=base_url,
+        json=payload,
+        headers=headers,
+    )
+    assert limited.status_code == 429

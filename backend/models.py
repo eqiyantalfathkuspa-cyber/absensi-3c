@@ -121,6 +121,7 @@ class Admin(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(100), nullable=False)
     password_hash = db.Column(db.String(255), nullable=False)
+    password_version = db.Column(db.Integer, nullable=False, default=1, server_default="1")
     role = db.Column(db.String(20), nullable=False)
 
 

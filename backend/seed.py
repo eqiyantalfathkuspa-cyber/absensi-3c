@@ -12,6 +12,7 @@ from models import Course, Location, Student, Term, db
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SEED_JSON = PROJECT_ROOT / "data" / "seed-3c.json"
 STUDENT_CSV = PROJECT_ROOT / "data" / "mahasiswa.csv"
+STUDENT_EXAMPLE_CSV = PROJECT_ROOT / "data" / "mahasiswa.example.csv"
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger("seed")
@@ -25,6 +26,21 @@ def _clean(value):
 
 
 def seed_database(seed_json=SEED_JSON, student_csv=STUDENT_CSV):
+    student_csv = Path(student_csv)
+    if not student_csv.is_file():
+        if not STUDENT_EXAMPLE_CSV.is_file():
+            raise FileNotFoundError(
+                f"File mahasiswa '{student_csv}' dan file contoh "
+                f"'{STUDENT_EXAMPLE_CSV}' tidak ditemukan."
+            )
+        logger.warning(
+            "File mahasiswa '%s' tidak ditemukan; memakai CSV contoh '%s'. "
+            "Isi data/mahasiswa.csv untuk memuat roster kelas.",
+            student_csv,
+            STUDENT_EXAMPLE_CSV,
+        )
+        student_csv = STUDENT_EXAMPLE_CSV
+
     with open(seed_json, "r", encoding="utf-8") as source:
         seed = json.load(source)
 

@@ -19,8 +19,12 @@ from routes import api_timestamp, error_response, server_now
 admin_api = Blueprint("admin_api", __name__)
 _login_failures = {}
 _login_lock = threading.Lock()
+_password_change_failures = {}
+_password_change_lock = threading.Lock()
 _LOGIN_LIMIT = 5
 _LOGIN_WINDOW_SECONDS = 900
+_PASSWORD_CHANGE_LIMIT = 5
+_PASSWORD_CHANGE_WINDOW_SECONDS = 900
 _SESSION_ROLES = {"komti", "superadmin", "dosen"}
 _FULL_ROLES = {"komti", "superadmin"}
 _ATTENDANCE_STATUSES = {"hadir", "izin", "sakit", "alpa"}
@@ -55,7 +59,35 @@ def _clear_login_failures(key):
 
 def _current_admin():
     admin_id = session.get("admin_id")
-    return db.session.get(Admin, admin_id) if isinstance(admin_id, int) else None
+    if not isinstance(admin_id, int):
+        return None
+    admin = db.session.get(Admin, admin_id, populate_existing=True)
+    if admin is None or session.get("password_version") != admin.password_version:
+        return None
+    return admin
+
+
+def _password_change_is_limited(key):
+    now = time.monotonic()
+    cutoff = now - _PASSWORD_CHANGE_WINDOW_SECONDS
+    with _password_change_lock:
+        attempts = [at for at in _password_change_failures.get(key, []) if at > cutoff]
+        _password_change_failures[key] = attempts
+        return len(attempts) >= _PASSWORD_CHANGE_LIMIT
+
+
+def _record_password_change_failure(key):
+    now = time.monotonic()
+    cutoff = now - _PASSWORD_CHANGE_WINDOW_SECONDS
+    with _password_change_lock:
+        attempts = [at for at in _password_change_failures.get(key, []) if at > cutoff]
+        attempts.append(now)
+        _password_change_failures[key] = attempts
+
+
+def _clear_password_change_failures(key):
+    with _password_change_lock:
+        _password_change_failures.pop(key, None)
 
 
 def admin_required(roles=None):
@@ -226,6 +258,7 @@ def login():
 
     session.clear()
     session["admin_id"] = admin.id
+    session["password_version"] = admin.password_version
     session["csrf_token"] = secrets.token_urlsafe(32)
     session.permanent = True
     _clear_login_failures(key)
@@ -246,6 +279,45 @@ def logout():
         samesite="Lax",
     )
     return response
+
+
+@admin_api.post("/password")
+@admin_required()
+@csrf_protected
+def change_password():
+    key = f"{g.admin_user.id}:{_client_key()}"
+    if _password_change_is_limited(key):
+        return error_response(
+            "terlalu_banyak_percobaan",
+            "Terlalu banyak percobaan password. Tunggu 15 menit sebelum mencoba lagi.",
+            429,
+        )
+
+    body = _json_body()
+    current_password = body.get("current_password") if body else None
+    new_password = body.get("new_password") if body else None
+    if not isinstance(current_password, str) or not isinstance(new_password, str):
+        return error_response("data_tidak_valid", "Password saat ini dan password baru wajib diisi.")
+    if len(new_password) < 12:
+        return error_response("password_tidak_valid", "Password baru minimal 12 karakter.")
+    if not check_password_hash(g.admin_user.password_hash, current_password):
+        _record_password_change_failure(key)
+        return error_response("password_saat_ini_salah", "Password saat ini tidak sesuai.", 401)
+
+    previous_version = g.admin_user.password_version
+    g.admin_user.password_hash = generate_password_hash(new_password)
+    g.admin_user.password_version += 1
+    session["password_version"] = g.admin_user.password_version
+    _audit(
+        "admin.password.changed",
+        "admin",
+        g.admin_user.id,
+        {"password_version": previous_version},
+        {"password_version": g.admin_user.password_version},
+    )
+    db.session.commit()
+    _clear_password_change_failures(key)
+    return jsonify(ok=True, message="Password berhasil diubah.")
 
 
 @admin_api.get("/sessions")
