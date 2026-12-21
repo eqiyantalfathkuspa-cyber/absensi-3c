@@ -120,6 +120,9 @@ def logged_in_client(app, username="komti", password="password-yang-aman", base_
     ("method", "path", "kwargs"),
     [
         ("GET", "/api/v1/admin/sessions", {}),
+        ("GET", "/api/v1/admin/sessions/suggest", {}),
+        ("GET", "/api/v1/admin/sessions/1/qr", {}),
+        ("GET", "/api/v1/admin/sessions/1/status", {}),
         ("GET", "/api/v1/admin/me", {}),
         ("POST", "/api/v1/admin/sessions", {"json": {"course_id": 1, "meeting_no": 2}}),
         ("POST", "/api/v1/admin/sessions/1/close", {}),
@@ -150,6 +153,41 @@ def test_admin_endpoints_require_login(app, method, path, kwargs):
     response = app.test_client().open(path, method=method, **kwargs)
     assert response.status_code == 401
     assert response.get_json()["error"] == "belum_login"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/",
+        "/s/token-placeholder",
+        "/config.js",
+        "/app.js",
+        "/styles.css",
+        "/api/v1/config",
+        "/api/v1/health",
+        "/api/v1/admin/sessions",
+    ],
+)
+def test_security_headers_cover_pages_assets_and_api(app, path):
+    response = app.test_client().get(path)
+    policy = response.headers["Content-Security-Policy"]
+    assert "default-src 'self'" in policy
+    assert "script-src 'self'" in policy
+    assert "style-src 'self' https://fonts.googleapis.com" in policy
+    assert "font-src 'self' https://fonts.gstatic.com" in policy
+    assert "unsafe-inline" not in policy
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+    assert response.headers["Permissions-Policy"] == "geolocation=(self)"
+
+
+def test_frontend_uses_external_stylesheet_without_inline_style(app):
+    response = app.test_client().get("/")
+    assert response.status_code == 200
+    assert b"<style" not in response.data
+    assert b" style=" not in response.data
+    assert b'href="/styles.css' in response.data
+    assert app.test_client().get("/styles.css").status_code == 200
 
 
 def test_login_requires_csrf_and_sets_secure_cookie_over_https(app):
@@ -254,7 +292,7 @@ def test_lecturer_is_limited_to_sessions_and_recap(app):
 
 
 def test_session_code_is_hashed_returned_once_and_rotated(app, monkeypatch):
-    codes = iter([123456, 654321])
+    codes = iter([123456, 654321, 654321, 123456, 789012])
     monkeypatch.setattr("admin_routes.secrets.randbelow", lambda _limit: next(codes))
     client, headers, base_url = logged_in_client(app)
     create = lambda: client.post(
@@ -265,21 +303,160 @@ def test_session_code_is_hashed_returned_once_and_rotated(app, monkeypatch):
     )
     first = create()
     assert first.status_code == 201
-    assert first.get_json()["code"] == "123456"
+    assert first.get_json()["code"] == "654321"
     assert first.headers["Cache-Control"] == "no-store"
     with app.app_context():
         row = Session.query.filter_by(course_id=1, meeting_no=2).one()
-        assert row.code_hash != "123456"
-        assert check_password_hash(row.code_hash, "123456")
+        assert check_password_hash(row.code_hash, "654321")
+        previous_qr_secret = row.qr_secret
     listed = client.get("/api/v1/admin/sessions", base_url=base_url)
     assert "code" not in str(listed.get_json())
     second = create()
     assert second.status_code == 201
-    assert second.get_json()["code"] == "654321"
+    assert second.get_json()["code"] == "789012"
     with app.app_context():
         row = Session.query.filter_by(course_id=1, meeting_no=2).one()
-        assert check_password_hash(row.code_hash, "654321")
+        assert check_password_hash(row.code_hash, "789012")
         assert not check_password_hash(row.code_hash, "123456")
+        assert row.qr_secret != previous_qr_secret
+
+
+def test_suggest_session_matches_current_wib_schedule_and_next_meeting(app, monkeypatch):
+    with app.app_context():
+        app.test_data["course"].day = "Senin"
+        app.test_data["course"].time_text = "10.00-11.40"
+        db.session.commit()
+    monkeypatch.setattr(
+        "admin_routes.server_now",
+        lambda: datetime(2026, 12, 21, 3, 15, tzinfo=timezone.utc),
+    )
+    client, _headers, base_url = logged_in_client(app)
+    response = client.get("/api/v1/admin/sessions/suggest", base_url=base_url)
+    assert response.status_code == 200
+    suggestion = response.get_json()["suggestion"]
+    assert suggestion["course_id"] == app.test_data["course"].id
+    assert suggestion["course_name"] == "Mata Kuliah Uji"
+    assert suggestion["meeting_no"] == 2
+
+
+def test_suggest_session_starts_at_course_first_meeting_and_respects_term_limit(app, monkeypatch):
+    with app.app_context():
+        course = app.test_data["course"]
+        course.first_meeting_no = 12
+        app.test_data["term"].meetings_per_course = 16
+        course.day = "Senin"
+        course.time_text = "10.00-11.40"
+        db.session.add(Session(course_id=course.id, meeting_no=16, status="closed"))
+        db.session.commit()
+    monkeypatch.setattr(
+        "admin_routes.server_now",
+        lambda: datetime(2026, 12, 21, 3, 15, tzinfo=timezone.utc),
+    )
+    client, _headers, base_url = logged_in_client(app)
+    response = client.get("/api/v1/admin/sessions/suggest", base_url=base_url)
+    assert response.status_code == 200
+    assert response.get_json()["suggestion"] is None
+
+    with app.app_context():
+        db.session.delete(
+            Session.query.filter_by(course_id=app.test_data["course"].id, meeting_no=16).one()
+        )
+        db.session.commit()
+    response = client.get("/api/v1/admin/sessions/suggest", base_url=base_url)
+    assert response.get_json()["suggestion"]["meeting_no"] == 12
+
+
+def test_suggest_session_returns_none_when_schedule_does_not_match(app, monkeypatch):
+    with app.app_context():
+        app.test_data["course"].day = "Senin"
+        app.test_data["course"].time_text = "10.00-11.40"
+        db.session.commit()
+    monkeypatch.setattr(
+        "admin_routes.server_now",
+        lambda: datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc),
+    )
+    client, _headers, base_url = logged_in_client(app)
+    response = client.get("/api/v1/admin/sessions/suggest", base_url=base_url)
+    assert response.status_code == 200
+    assert response.get_json()["suggestion"] is None
+
+
+def test_session_limits_follow_term_and_course_first_meeting(app):
+    with app.app_context():
+        term = app.test_data["term"]
+        course = app.test_data["course"]
+        term.meetings_per_course = 16
+        course.first_meeting_no = 12
+        db.session.commit()
+    client, headers, base_url = logged_in_client(app)
+
+    before_first = client.post(
+        "/api/v1/admin/sessions",
+        base_url=base_url,
+        json={"course_id": 1, "meeting_no": 11},
+        headers=headers,
+    )
+    after_term_limit = client.post(
+        "/api/v1/admin/sessions",
+        base_url=base_url,
+        json={"course_id": 1, "meeting_no": 17},
+        headers=headers,
+    )
+    assert before_first.status_code == 400
+    assert after_term_limit.status_code == 400
+
+    valid = client.post(
+        "/api/v1/admin/sessions",
+        base_url=base_url,
+        json={"course_id": 1, "meeting_no": 16},
+        headers=headers,
+    )
+    assert valid.status_code == 201
+
+
+def test_course_first_meeting_defaults_and_can_be_set(app):
+    with app.app_context():
+        app.test_data["term"].meetings_per_course = 18
+        db.session.commit()
+    client, headers, base_url = logged_in_client(app)
+
+    courses = client.get("/api/v1/admin/courses", base_url=base_url)
+    assert courses.get_json()["courses"][0]["first_meeting_no"] == 1
+    created = client.post(
+        "/api/v1/admin/courses",
+        base_url=base_url,
+        json={"code": "MULAI12", "name": "Kuliah Mulai 12", "first_meeting_no": 12},
+        headers=headers,
+    )
+    assert created.status_code == 201
+    course_id = created.get_json()["course"]["id"]
+    assert created.get_json()["course"]["first_meeting_no"] == 12
+
+    invalid = client.patch(
+        f"/api/v1/admin/courses/{course_id}",
+        base_url=base_url,
+        json={"first_meeting_no": 19},
+        headers=headers,
+    )
+    assert invalid.status_code == 400
+
+
+def test_recap_and_csv_keep_all_term_meeting_columns(app):
+    with app.app_context():
+        app.test_data["term"].meetings_per_course = 16
+        app.test_data["course"].first_meeting_no = 12
+        db.session.commit()
+    client, _headers, base_url = logged_in_client(app)
+
+    recap = client.get("/api/v1/admin/rekap?course_id=1", base_url=base_url)
+    assert recap.status_code == 200
+    assert recap.get_json()["meetings"] == list(range(1, 17))
+
+    exported = client.get("/api/v1/admin/export.csv?course_id=1", base_url=base_url)
+    rows = list(csv.reader(io.StringIO(exported.get_data(as_text=True).lstrip("\ufeff"))))
+    assert rows[0][2] == "Pertemuan 1"
+    assert rows[0][17] == "Pertemuan 16"
+    assert rows[0][18:20] == ["Total hadir", "Persentase"]
 
 
 def test_settings_are_saved_per_term(app):
@@ -293,6 +470,36 @@ def test_settings_are_saved_per_term(app):
     assert response.status_code == 200
     with app.app_context():
         assert Term.query.one().require_session_code is False
+
+
+def test_admin_qr_and_status_endpoints(app):
+    client, _, base_url = logged_in_client(app)
+    session_id = app.test_data["session"].id
+    qr = client.get(
+        f"/api/v1/admin/sessions/{session_id}/qr",
+        base_url=base_url,
+    )
+    assert qr.status_code == 200
+    qr_data = qr.get_json()
+    assert qr_data["url"].startswith(f"{base_url}/s/")
+    assert "<svg" in qr_data["svg"]
+    assert 'stroke="#000"' in qr_data["svg"]
+    assert 'fill="#fff"' in qr_data["svg"]
+    assert qr_data["rotate_seconds"] == 60
+    assert 1 <= qr_data["expires_in"] <= 60
+    assert qr.headers["Cache-Control"] == "no-store"
+
+    status = client.get(
+        f"/api/v1/admin/sessions/{session_id}/status",
+        base_url=base_url,
+    )
+    assert status.status_code == 200
+    status_data = status.get_json()
+    assert status_data["attendance_count"] == 1
+    assert status_data["total_students"] == 1
+    assert status_data["closes_at"].endswith("Z")
+    assert status_data["status"] == "open"
+    assert status_data["last_student_name"] == "Budi Uji"
 
 
 def test_manual_status_change_creates_audit_log(app):

@@ -1,6 +1,6 @@
 {
   "term": {"name": "Semester Ganjil 2026/2027", "class": "3C", "institution": "FH UMPR", "meetings_per_course": 18},
-  "location": {"name": "Ruang kelas FH UMPR", "lat": null, "lng": null, "radius_m": 200, "note": "Isi koordinat ruang kelas sebelum dipakai"},
+  "location": {"name": "Gedung FH UMPR", "lat": -2.195456, "lng": 113.891738, "radius_m": 300, "note": "Titik kandidat Gedung FH UMPR; verifikasi ulang dengan GPS di pintu gedung"},
   "courses": [
     {"code": "243WP09014", "name": "Hukum Pemerintahan Daerah", "sks": 2, "day": "Senin", "time": "10.00-11.40", "room": "FH 3", "lecturer": "Faridh Kurniawan, S.H., M.H"},
     {"code": "241WP09011", "name": "Hukum Tata Negara", "sks": 3, "day": "Senin", "time": "13.00-15.30", "room": "FH 3", "lecturer": "Dr. Muhammad Wahdini, S.H., M.H"},

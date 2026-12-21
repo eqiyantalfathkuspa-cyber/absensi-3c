@@ -9,6 +9,7 @@ Website absensi kelas berbasis geolokasi dan tanda tangan digital. Backend Flask
 - `data/mahasiswa.csv`: templat roster; isi nama dan NIM mahasiswa sebelum seed.
 - `docs/ARCHITECTURE.md`: skema, alur API, dan catatan keamanan.
 - `docs/QA.md`: daftar pemeriksaan manual laptop dan perangkat seluler.
+- `docs/DEPLOY.md`: panduan pilot Windows/Quick Tunnel dan domain Cloudflare.
 
 ## Menyiapkan pengembangan lokal
 Jalankan dari PowerShell di folder proyek:
@@ -46,8 +47,15 @@ cloudflared tunnel --url http://127.0.0.1:5000
 ```
 
 Buka URL `https://…trycloudflare.com` yang ditampilkan dari HP. Agar cookie admin menggunakan HTTPS di belakang tunnel, atur `TRUST_PROXY=true` dan `SESSION_COOKIE_SECURE=true` di `.env`, lalu mulai ulang backend. Quick Tunnel bersifat sementara dan URL-nya berubah; jangan gunakan sebagai deployment permanen.
+Untuk QR yang dapat dipindai HP, buka halaman admin melalui URL tunnel/domain yang sama. `PUBLIC_BASE_URL` opsional untuk menetapkan basis URL QR secara eksplisit; jika kosong, tautan QR memakai origin permintaan halaman admin. Jangan gunakan origin `localhost` atau `127.0.0.1` untuk proyektor yang dipindai HP.
 
 Langkah uji manual terperinci, termasuk Chrome Android dan Safari iOS, ada di [docs/QA.md](docs/QA.md).
 
+## Pilot produksi
+
+Untuk Windows gunakan Waitress; untuk Linux gunakan Gunicorn dengan satu worker. Sampai Fase 5 aplikasi harus tetap berjalan sebagai **satu proses** karena pembatas percobaan masih di memori. Panduan pengaturan, Quick Tunnel, tunnel bernama, backup, dan pemulihan ada di [docs/DEPLOY.md](docs/DEPLOY.md). `backend/requirements.txt` mencantumkan Waitress dan Gunicorn; tidak perlu menginstal keduanya secara global.
+
+Pertemuan mengikuti `meetings_per_course` semester. Pengaturan mata kuliah **Pertemuan pertama dalam sistem** dapat diset ke 12 jika pertemuan 1–11 telah dicatat di kertas; rekap tetap menyediakan seluruh kolom pertemuan.
+
 ## Cakupan saat ini
-Fase 0–4 mencakup database/migrasi, seed, API publik, API admin, UI mahasiswa dan admin, serta panduan QA. Deployment permanen, penguatan lintas-proses, dan rollover semester merupakan fase lanjutan.
+Fase awal mencakup database/migrasi, seed, API publik/admin, UI mahasiswa/admin, dan persiapan pilot. Pembatas lintas-proses dan penyimpanan rate limit bersama tetap pekerjaan Fase 5.

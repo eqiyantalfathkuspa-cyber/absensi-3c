@@ -3,6 +3,9 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 import pytest
+from alembic import command
+from alembic.config import Config as AlembicConfig
+from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 
 
@@ -10,6 +13,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
 from app import create_app
+from config import Config as AppConfig
 from models import Attendance, Course, Session, Student, Term, db
 from seed import seed_database
 
@@ -144,3 +148,36 @@ def test_seed_falls_back_to_example_csv_when_student_file_missing(
         }
     assert str(missing_csv) in caplog.text
     assert str(example_csv) in caplog.text
+
+
+def test_course_first_meeting_migration_defaults_existing_rows_to_one(tmp_path, monkeypatch):
+    database_path = tmp_path / "migration-test.db"
+    database_url = "sqlite:///" + database_path.as_posix()
+    monkeypatch.setattr(AppConfig, "SQLALCHEMY_DATABASE_URI", database_url)
+    monkeypatch.setattr(AppConfig, "SECRET_KEY", "migration-test-secret-key-at-least-32")
+    alembic_config = AlembicConfig(str(BACKEND_DIR / "alembic.ini"))
+    alembic_config.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
+
+    command.upgrade(alembic_config, "20261221_0004")
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO terms (name, class_name, meetings_per_course, is_active) "
+                "VALUES ('Migrasi Uji', '3C', 18, 1)"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO courses (term_id, code, name) "
+                "VALUES (1, 'MIGRASI', 'Kuliah Migrasi')"
+            )
+        )
+
+    command.upgrade(alembic_config, "head")
+    with engine.connect() as connection:
+        first_meeting_no = connection.execute(
+            text("SELECT first_meeting_no FROM courses WHERE code = 'MIGRASI'")
+        ).scalar_one()
+    engine.dispose()
+    assert first_meeting_no == 1

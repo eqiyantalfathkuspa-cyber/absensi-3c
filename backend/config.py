@@ -30,4 +30,8 @@ class Config:
         if origin.strip()
     ]
     STORE_RAW_COORDS = os.getenv("STORE_RAW_COORDS", "false").lower() == "true"
+    PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
+    QR_ROTATE_SECONDS = int(os.getenv("QR_ROTATE_SECONDS", "60"))
+    TICKET_MINUTES = int(os.getenv("TICKET_MINUTES", "10"))
+    MAX_PER_DEVICE_PER_SESSION = int(os.getenv("MAX_PER_DEVICE_PER_SESSION", "1"))
 

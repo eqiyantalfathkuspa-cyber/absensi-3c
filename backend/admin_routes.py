@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import re
 import secrets
 import threading
 import time
@@ -8,12 +9,20 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 
 from flask import Blueprint, current_app, g, jsonify, make_response, request, session
+import segno
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from models import Admin, Attendance, AuditLog, Course, Location, Session as AttendanceSession
 from models import Student, Term, db
-from routes import api_timestamp, error_response, server_now
+from routes import (
+    _qr_window,
+    api_timestamp,
+    as_utc_aware,
+    create_qr_token,
+    error_response,
+    server_now,
+)
 
 
 admin_api = Blueprint("admin_api", __name__)
@@ -21,6 +30,7 @@ _login_failures = {}
 _login_lock = threading.Lock()
 _password_change_failures = {}
 _password_change_lock = threading.Lock()
+_session_code_lock = threading.Lock()
 _LOGIN_LIMIT = 5
 _LOGIN_WINDOW_SECONDS = 900
 _PASSWORD_CHANGE_LIMIT = 5
@@ -162,6 +172,7 @@ def _course_dict(course):
         "day": course.day,
         "time": course.time_text,
         "room": course.room,
+        "first_meeting_no": course.first_meeting_no,
     }
 
 
@@ -361,8 +372,6 @@ def open_session():
         duration = int(body.get("duration_min", 30))
     except (TypeError, ValueError):
         return error_response("data_tidak_valid", "Mata kuliah, pertemuan, dan durasi wajib berupa angka.")
-    if not 1 <= meeting_no <= 18:
-        return error_response("data_tidak_valid", "Nomor pertemuan harus 1 sampai 18.")
     if not 1 <= duration <= 120:
         return error_response("data_tidak_valid", "Durasi sesi harus 1 sampai 120 menit.")
     term, error = _term_required()
@@ -371,23 +380,60 @@ def open_session():
     course = Course.query.filter_by(id=course_id, term_id=term.id).first()
     if course is None:
         return error_response("mata_kuliah_tidak_ditemukan", "Mata kuliah tidak ditemukan.", 404)
+    if not course.first_meeting_no <= meeting_no <= term.meetings_per_course:
+        return error_response(
+            "data_tidak_valid",
+            f"Nomor pertemuan harus {course.first_meeting_no} sampai {term.meetings_per_course}.",
+        )
 
     row = AttendanceSession.query.filter_by(course_id=course.id, meeting_no=meeting_no).first()
-    code = f"{secrets.randbelow(1_000_000):06d}"
     now = server_now()
     if row is None:
         row = AttendanceSession(course_id=course.id, meeting_no=meeting_no)
         db.session.add(row)
-    row.code_hash = generate_password_hash(code)
-    row.opens_at = now.replace(tzinfo=None)
-    row.closes_at = (now + timedelta(minutes=duration)).replace(tzinfo=None)
-    row.opened_by = g.admin_user.id
-    row.status = "open"
-    try:
-        db.session.commit()
-    except IntegrityError:
-        db.session.rollback()
-        return error_response("sesi_sudah_ada", "Sesi pertemuan ini tidak dapat dibuka.", 409)
+    with _session_code_lock:
+        active_sessions = (
+            AttendanceSession.query.join(Course)
+            .join(Term, Course.term_id == Term.id)
+            .filter(
+                Term.is_active.is_(True),
+                AttendanceSession.id != (row.id or -1),
+                AttendanceSession.status == "open",
+                AttendanceSession.opens_at.isnot(None),
+                AttendanceSession.opens_at <= now.replace(tzinfo=None),
+                AttendanceSession.closes_at.isnot(None),
+                AttendanceSession.closes_at > now.replace(tzinfo=None),
+                AttendanceSession.code_hash.isnot(None),
+            )
+            .all()
+        )
+        active_code_hashes = [item.code_hash for item in active_sessions]
+        if row.code_hash:
+            active_code_hashes.append(row.code_hash)
+        code = None
+        for _attempt in range(100):
+            candidate = f"{secrets.randbelow(1_000_000):06d}"
+            if not any(check_password_hash(code_hash, candidate) for code_hash in active_code_hashes):
+                code = candidate
+                break
+        if code is None:
+            db.session.rollback()
+            return error_response(
+                "kode_sesi_tidak_dapat_dibuat",
+                "Kode unik tidak dapat dibuat saat ini. Coba buka sesi kembali.",
+                503,
+            )
+        row.code_hash = generate_password_hash(code)
+        row.qr_secret = secrets.token_urlsafe(32)
+        row.opens_at = now.replace(tzinfo=None)
+        row.closes_at = (now + timedelta(minutes=duration)).replace(tzinfo=None)
+        row.opened_by = g.admin_user.id
+        row.status = "open"
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            return error_response("sesi_sudah_ada", "Sesi pertemuan ini tidak dapat dibuka.", 409)
     response = jsonify(
         id=row.id,
         course_id=row.course_id,
@@ -399,6 +445,148 @@ def open_session():
     )
     response.headers["Cache-Control"] = "no-store"
     return response, 201
+
+
+def _schedule_time_range(value):
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(
+        r"\s*(\d{1,2})[.:](\d{2})\s*-\s*(\d{1,2})[.:](\d{2})\s*",
+        value,
+    )
+    if not match:
+        return None
+    start_hour, start_minute, end_hour, end_minute = map(int, match.groups())
+    if (
+        start_hour > 23
+        or end_hour > 23
+        or start_minute > 59
+        or end_minute > 59
+    ):
+        return None
+    start = start_hour * 60 + start_minute
+    end = end_hour * 60 + end_minute
+    return (start, end) if start < end else None
+
+
+@admin_api.get("/sessions/suggest")
+@admin_required(_SESSION_ROLES)
+def suggest_session():
+    term, error = _term_required()
+    if error:
+        return error
+    now_wib = server_now().astimezone(timezone(timedelta(hours=7)))
+    weekdays = ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu")
+    current_minute = now_wib.hour * 60 + now_wib.minute
+    matches = []
+    for course in Course.query.filter_by(term_id=term.id).all():
+        time_range = _schedule_time_range(course.time_text)
+        if (
+            not time_range
+            or (course.day or "").strip().casefold() != weekdays[now_wib.weekday()].casefold()
+            or not time_range[0] <= current_minute < time_range[1]
+        ):
+            continue
+        matches.append((time_range[0], course.name.casefold(), course))
+    for _start, _name, course in sorted(matches, key=lambda item: (item[0], item[1], item[2].id)):
+        last_meeting = (
+            db.session.query(db.func.max(AttendanceSession.meeting_no))
+            .filter_by(course_id=course.id)
+            .scalar()
+            or 0
+        )
+        next_meeting = max(last_meeting, course.first_meeting_no - 1) + 1
+        if next_meeting <= term.meetings_per_course:
+            return jsonify(
+                suggestion={
+                    "course_id": course.id,
+                    "course_name": course.name,
+                    "meeting_no": next_meeting,
+                    "duration_min": 30,
+                }
+            )
+    return jsonify(suggestion=None)
+
+
+@admin_api.get("/sessions/<int:session_id>/qr")
+@admin_required(_SESSION_ROLES)
+def session_qr(session_id):
+    term, error = _term_required()
+    if error:
+        return error
+    row = (
+        AttendanceSession.query.join(Course)
+        .filter(AttendanceSession.id == session_id, Course.term_id == term.id)
+        .first()
+    )
+    if row is None:
+        return error_response("sesi_tidak_ditemukan", "Sesi tidak ditemukan.", 404)
+
+    base_url = current_app.config["PUBLIC_BASE_URL"] or request.host_url.rstrip("/")
+    now = server_now()
+    token = create_qr_token(row, _qr_window(now))
+    url = f"{base_url}/s/{token}"
+    qr = segno.make(url, error="M")
+    svg_buffer = io.BytesIO()
+    qr.save(
+        svg_buffer,
+        kind="svg",
+        scale=8,
+        border=4,
+        dark="#000000",
+        light="#ffffff",
+    )
+    rotate_seconds = current_app.config["QR_ROTATE_SECONDS"]
+    expires_in = (
+        0
+        if rotate_seconds == 0
+        else rotate_seconds - (int(now.timestamp()) % rotate_seconds)
+    )
+    response = jsonify(
+        url=url,
+        svg=svg_buffer.getvalue().decode("utf-8"),
+        expires_in=expires_in,
+        rotate_seconds=rotate_seconds,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@admin_api.get("/sessions/<int:session_id>/status")
+@admin_required(_SESSION_ROLES)
+def session_status(session_id):
+    term, error = _term_required()
+    if error:
+        return error
+    row = (
+        AttendanceSession.query.join(Course)
+        .filter(AttendanceSession.id == session_id, Course.term_id == term.id)
+        .first()
+    )
+    if row is None:
+        return error_response("sesi_tidak_ditemukan", "Sesi tidak ditemukan.", 404)
+    now = server_now()
+    is_open = (
+        row.status == "open"
+        and row.opens_at is not None
+        and row.closes_at is not None
+        and as_utc_aware(row.opens_at) <= now
+        and as_utc_aware(row.closes_at) > now
+    )
+    latest = (
+        Attendance.query.filter_by(session_id=row.id, status="hadir")
+        .order_by(Attendance.created_at.desc(), Attendance.id.desc())
+        .first()
+    )
+    response = jsonify(
+        attendance_count=Attendance.query.filter_by(session_id=row.id, status="hadir").count(),
+        total_students=Student.query.filter_by(term_id=term.id, is_active=True).count(),
+        closes_at=api_timestamp(row.closes_at) if row.closes_at else None,
+        status="open" if is_open else "closed",
+        last_student_name=latest.student.name if latest else None,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @admin_api.post("/sessions/<int:session_id>/close")
@@ -641,6 +829,15 @@ def create_course():
             raise ValueError
     except (ValueError, TypeError):
         return error_response("data_tidak_valid", "SKS tidak valid.")
+    try:
+        first_meeting_no = int(body.get("first_meeting_no", 1))
+    except (TypeError, ValueError):
+        return error_response("data_tidak_valid", "Pertemuan pertama tidak valid.")
+    if not 1 <= first_meeting_no <= term.meetings_per_course:
+        return error_response(
+            "data_tidak_valid",
+            f"Pertemuan pertama harus 1 sampai {term.meetings_per_course}.",
+        )
     row = Course(
         term_id=term.id,
         code=body.get("code") or None,
@@ -650,6 +847,7 @@ def create_course():
         day=body.get("day"),
         time_text=body.get("time"),
         room=body.get("room"),
+        first_meeting_no=first_meeting_no,
     )
     db.session.add(row)
     try:
@@ -673,6 +871,17 @@ def update_course(course_id):
     row = Course.query.filter_by(id=course_id, term_id=term.id).first()
     if row is None:
         return error_response("mata_kuliah_tidak_ditemukan", "Mata kuliah tidak ditemukan.", 404)
+    if "first_meeting_no" in body:
+        try:
+            first_meeting_no = int(body["first_meeting_no"])
+        except (TypeError, ValueError):
+            return error_response("data_tidak_valid", "Pertemuan pertama tidak valid.")
+        if not 1 <= first_meeting_no <= term.meetings_per_course:
+            return error_response(
+                "data_tidak_valid",
+                f"Pertemuan pertama harus 1 sampai {term.meetings_per_course}.",
+            )
+        row.first_meeting_no = first_meeting_no
     for key, column in (("code", "code"), ("name", "name"), ("sks", "sks"), ("lecturer", "lecturer"), ("day", "day"), ("time", "time_text"), ("room", "room")):
         if key in body:
             setattr(row, column, body[key])

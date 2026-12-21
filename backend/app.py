@@ -1,4 +1,6 @@
 from pathlib import Path
+import logging
+import re
 
 from flask import Flask, has_request_context, jsonify, request, send_from_directory
 from flask.sessions import SecureCookieSessionInterface
@@ -15,6 +17,16 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
 
 
+class QrPathRedactionFilter(logging.Filter):
+    def filter(self, record):
+        message = record.getMessage()
+        redacted = re.sub(r"(/s/)[^/?\s]+", r"\1[REDACTED]", message)
+        if redacted != message:
+            record.msg = redacted
+            record.args = ()
+        return True
+
+
 class RequestAwareSessionInterface(SecureCookieSessionInterface):
     def get_cookie_secure(self, app):
         return app.config["SESSION_COOKIE_SECURE"] or (
@@ -23,6 +35,10 @@ class RequestAwareSessionInterface(SecureCookieSessionInterface):
 
 
 def create_app(config=None):
+    werkzeug_logger = logging.getLogger("werkzeug")
+    if not any(isinstance(item, QrPathRedactionFilter) for item in werkzeug_logger.filters):
+        werkzeug_logger.addFilter(QrPathRedactionFilter())
+
     app = Flask(__name__)
     app.config.from_object(Config)
 
@@ -32,6 +48,12 @@ def create_app(config=None):
     secret_key = app.config.get("SECRET_KEY")
     if not isinstance(secret_key, str) or len(secret_key) < 32:
         raise RuntimeError("SECRET_KEY wajib diatur dan minimal 32 karakter.")
+    if app.config["QR_ROTATE_SECONDS"] < 0:
+        raise RuntimeError("QR_ROTATE_SECONDS tidak boleh kurang dari 0.")
+    if app.config["TICKET_MINUTES"] < 1:
+        raise RuntimeError("TICKET_MINUTES harus minimal 1.")
+    if app.config["MAX_PER_DEVICE_PER_SESSION"] < 1:
+        raise RuntimeError("MAX_PER_DEVICE_PER_SESSION harus minimal 1.")
 
     app.session_interface = RequestAwareSessionInterface()
     if app.config["TRUST_PROXY"]:
@@ -55,6 +77,15 @@ def create_app(config=None):
 
     @app.after_request
     def allowed_cors(response):
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; base-uri 'self'; object-src 'none'; "
+            "script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; "
+            "connect-src 'self'; form-action 'self'; frame-ancestors 'none'"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "geolocation=(self)"
         origin = request.headers.get("Origin")
         allowed = app.config["ALLOWED_ORIGINS"]
         if origin and origin in allowed:
@@ -63,11 +94,25 @@ def create_app(config=None):
             response.headers["Access-Control-Allow-Credentials"] = "true"
             response.headers["Access-Control-Allow-Headers"] = "Content-Type, X-CSRF-Token"
             response.headers["Access-Control-Allow-Methods"] = "GET,POST,PATCH,DELETE,OPTIONS"
+        if request.path.startswith("/s/"):
+            response.headers["Cache-Control"] = "no-store"
+        elif (
+            request.path in {"/", "/index.html"}
+            or request.path.endswith((".js", ".css"))
+        ):
+            response.headers["Cache-Control"] = "public, max-age=300, must-revalidate"
+            response.headers.add("Vary", "Accept-Encoding")
         return response
 
     @app.get("/")
     def index():
         return send_from_directory(FRONTEND_DIR, "index.html")
+
+    @app.get("/s/<token>")
+    def scan_qr(token):
+        response = send_from_directory(FRONTEND_DIR, "index.html")
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/<path:filename>")
     def frontend_files(filename):

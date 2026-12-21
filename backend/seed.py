@@ -60,18 +60,28 @@ def seed_database(seed_json=SEED_JSON, student_csv=STUDENT_CSV):
         )
         db.session.add(term)
         db.session.flush()
+    else:
+        term.meetings_per_course = int(term_data["meetings_per_course"])
+        term.is_active = True
 
     location_data = seed["location"]
     location = Location.query.filter_by(term_id=term.id, name=_clean(location_data["name"])).first()
     if location is None:
-        location = Location(
-            term_id=term.id,
-            name=_clean(location_data["name"]),
-            lat=location_data.get("lat"),
-            lng=location_data.get("lng"),
-            radius_m=int(location_data.get("radius_m", 200)),
-        )
-        db.session.add(location)
+        location = Location.query.filter_by(term_id=term.id).first()
+        if location is None:
+            location = Location(
+                term_id=term.id,
+                name=_clean(location_data["name"]),
+                lat=location_data.get("lat"),
+                lng=location_data.get("lng"),
+                radius_m=int(location_data.get("radius_m", 200)),
+            )
+            db.session.add(location)
+        else:
+            location.name = _clean(location_data["name"])
+            location.lat = location_data.get("lat")
+            location.lng = location_data.get("lng")
+            location.radius_m = int(location_data.get("radius_m", 200))
     else:
         location.lat = location_data.get("lat")
         location.lng = location_data.get("lng")
@@ -107,11 +117,20 @@ def seed_database(seed_json=SEED_JSON, student_csv=STUDENT_CSV):
                 day=_clean(row.get("day")),
                 time_text=_clean(row.get("time")),
                 room=_clean(row.get("room")),
+                first_meeting_no=int(row.get("first_meeting_no", 1)),
             )
             db.session.add(course)
             course_count += 1
+        else:
+            course.sks = row.get("sks")
+            course.lecturer = _clean(row.get("lecturer"))
+            course.day = _clean(row.get("day"))
+            course.time_text = _clean(row.get("time"))
+            course.room = _clean(row.get("room"))
+            course.first_meeting_no = int(row.get("first_meeting_no", 1))
 
     student_count = 0
+    csv_names = set()
     with open(student_csv, "r", encoding="utf-8-sig", newline="") as source:
         reader = csv.DictReader(source)
         for row in reader:
@@ -119,14 +138,23 @@ def seed_database(seed_json=SEED_JSON, student_csv=STUDENT_CSV):
             nim = _clean(row.get("nim"))
             if not name:
                 continue
+            csv_names.add(name)
 
             student = Student.query.filter_by(term_id=term.id, name=name).first()
+            if student is None and nim:
+                student = Student.query.filter_by(term_id=term.id, nim=nim).first()
             if student is None:
                 student = Student(term_id=term.id, nim=nim, name=name, is_active=True)
                 db.session.add(student)
                 student_count += 1
-            elif nim and student.nim != nim:
+            else:
+                student.name = name
                 student.nim = nim
+                student.is_active = True
+
+    for student in Student.query.filter_by(term_id=term.id).all():
+        if student.name not in csv_names:
+            student.is_active = False
 
     db.session.commit()
     logger.info(

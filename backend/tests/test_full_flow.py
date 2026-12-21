@@ -17,7 +17,13 @@ sys.path.insert(0, str(BACKEND_DIR))
 from admin_routes import _login_failures, _login_lock
 from app import create_app
 from models import Admin, AuditLog, Course, Location, Student, Term, db
-from routes import _code_attempts, _code_attempts_lock, _session_code_attempts
+from routes import (
+    _code_attempts,
+    _code_attempts_lock,
+    _manual_code_attempts,
+    _manual_code_total_attempts,
+    _session_code_attempts,
+)
 
 
 FORMULA_NAME = '=HYPERLINK("https://example.invalid","Mahasiswa")'
@@ -58,6 +64,8 @@ def app():
         with _code_attempts_lock:
             _code_attempts.clear()
             _session_code_attempts.clear()
+            _manual_code_attempts.clear()
+            _manual_code_total_attempts.clear()
         db.create_all()
         term = Term(
             name="Semester Alur Penuh",
@@ -132,13 +140,22 @@ def test_admin_public_attendance_full_flow(app):
     assert session_data["code"].isdigit()
 
     png = _small_png()
+    claim = client.post(
+        "/api/v1/sessions/claim",
+        base_url=base_url,
+        json={
+            "code": session_data["code"],
+            "device_id": "full-flow-device",
+        },
+    )
+    assert claim.status_code == 200
     attendance = client.post(
         "/api/v1/attendance",
         base_url=base_url,
         json={
             "session_id": session_data["id"],
             "student_id": app.test_data["student_id"],
-            "code": session_data["code"],
+            "ticket": claim.get_json()["ticket"],
             "lat": -2.2,
             "lng": 113.9,
             "accuracy": 10,
@@ -210,7 +227,7 @@ def test_admin_public_attendance_full_flow(app):
         json={
             "session_id": session_data["id"],
             "student_id": app.test_data["student_id"],
-            "code": session_data["code"],
+            "ticket": claim.get_json()["ticket"],
             "lat": -2.2,
             "lng": 113.9,
             "accuracy": 10,
@@ -218,8 +235,8 @@ def test_admin_public_attendance_full_flow(app):
             "device_id": "full-flow-device",
         },
     )
-    assert rejected.status_code == 400
-    assert rejected.get_json()["error"] == "sesi_ditutup"
+    assert rejected.status_code == 200
+    assert rejected.get_json() == attendance.get_json()
 
     logout = client.post(
         "/api/v1/admin/logout",

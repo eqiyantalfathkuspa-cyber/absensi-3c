@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import secrets
 
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import CheckConstraint, UniqueConstraint, text
@@ -43,6 +44,7 @@ class Course(db.Model):
     __tablename__ = "courses"
     __table_args__ = (
         UniqueConstraint("term_id", "code", "name", name="uq_courses_term_code_name"),
+        CheckConstraint("first_meeting_no >= 1", name="ck_courses_first_meeting_no"),
     )
     id = db.Column(db.Integer, primary_key=True)
     term_id = db.Column(db.Integer, db.ForeignKey("terms.id", ondelete="CASCADE"), nullable=False)
@@ -53,6 +55,7 @@ class Course(db.Model):
     day = db.Column(db.String(50), nullable=True)
     time_text = db.Column(db.String(100), nullable=True)
     room = db.Column(db.String(100), nullable=True)
+    first_meeting_no = db.Column(db.Integer, nullable=False, default=1, server_default=text("1"))
     term = db.relationship("Term", back_populates="courses")
     sessions = db.relationship("Session", back_populates="course", cascade="all, delete-orphan")
 
@@ -81,6 +84,11 @@ class Session(db.Model):
     course_id = db.Column(db.Integer, db.ForeignKey("courses.id", ondelete="CASCADE"), nullable=False)
     meeting_no = db.Column(db.Integer, nullable=False)
     code_hash = db.Column(db.String(255), nullable=True)
+    qr_secret = db.Column(
+        db.String(64),
+        nullable=False,
+        default=lambda: secrets.token_urlsafe(32),
+    )
     opens_at = db.Column(db.DateTime, nullable=True)
     closes_at = db.Column(db.DateTime, nullable=True)
     opened_by = db.Column(db.Integer, db.ForeignKey("admins.id"), nullable=True)

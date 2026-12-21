@@ -3,16 +3,45 @@
 
   const API = `${window.API_BASE || ""}/api/v1`;
   const $ = (selector, root = document) => root.querySelector(selector);
+  const pageOpenedAt = performance.now();
+  const debugTimer = window.DEBUG === true || new URLSearchParams(location.search).get("debug") === "1";
+  let scannedToken = location.pathname.match(/^\/s\/([^/]+)$/)?.[1] || null;
+  const scanFlow = Boolean(scannedToken);
+  if (scannedToken) {
+    document.body.classList.add("scan-flow");
+    history.replaceState(null, "", `${location.origin}/#attend`);
+  }
   const state = {
     config: null,
     openSessions: [],
+    sessionId: null,
+    sessionInfo: null,
+    selectedStudentId: null,
+    studentPickerOpen: false,
     position: null,
+    locationWatchId: null,
+    locationTimeout: null,
+    refreshingOpenSessions: false,
     deviceId: getDeviceId(),
     signed: false,
+    signatureLength: 0,
+    canvasSized: false,
     sending: false,
     admin: null,
     csrf: "",
     adminSession: null,
+    sessionSuggestion: null,
+    editingSessionSuggestion: false,
+    ticket: null,
+    ticketExpiresAt: 0,
+    nextTicketRefreshAt: 0,
+    refreshingTicket: false,
+    pendingAttendancePayload: null,
+    projectorInterval: null,
+    projectorObjectUrl: null,
+    projectorRefreshAt: 0,
+    projectorStatusAt: 0,
+    projectorQrLoading: false,
     rekap: null,
     activeAdminTab: "sessions",
   };
@@ -20,8 +49,18 @@
   const messages = {
     kode_salah: "Kode sesi salah. Periksa kembali kode yang ditampilkan dosen.",
     terlalu_banyak_percobaan: "Terlalu banyak percobaan kode. Tunggu 10 menit, lalu coba lagi.",
-    sesi_ditutup: "Sesi sudah ditutup atau kedaluwarsa. Minta dosen membuka sesi baru.",
+    sesi_belum_dibuka: "Sesi belum dibuka admin. Tunggu sampai QR sesi ditampilkan.",
+    sesi_ditutup: "Sesi sudah ditutup atau kedaluwarsa. Minta admin membuka sesi baru.",
     sesi_tidak_ditemukan: "Sesi tidak ditemukan. Muat ulang daftar sesi.",
+    qr_kedaluwarsa: "QR kedaluwarsa. Pindai QR terbaru atau masukkan kode cadangan 6 digit.",
+    qr_tidak_valid: "QR tidak valid. Pindai ulang QR sesi atau masukkan kode cadangan.",
+    tiket_diperlukan: "Verifikasi sesi diperlukan. Pindai QR atau masukkan kode sesi terlebih dahulu.",
+    tiket_kedaluwarsa: "Verifikasi sesi kedaluwarsa. Pindai QR atau masukkan kode lagi.",
+    tiket_tidak_valid: "Verifikasi sesi tidak valid. Pindai QR atau masukkan kode lagi.",
+    tiket_sesi_tidak_cocok: "Verifikasi ini untuk sesi yang berbeda. Verifikasi sesi yang dipilih.",
+    tiket_perangkat_tidak_cocok: "Verifikasi ini dibuat di perangkat lain. Pindai QR kembali.",
+    tiket_sudah_dipakai: "Absensi dari perangkat ini sudah tercatat. Hubungi admin jika perlu bantuan.",
+    batas_perangkat: "Perangkat ini sudah digunakan untuk absen pada sesi ini. Hubungi admin untuk input manual.",
     lokasi_belum_diatur: "Lokasi kelas belum diatur admin. Hubungi komti atau dosen.",
     akurasi_buruk: "Akurasi GPS belum cukup baik. Pindah ke area terbuka lalu coba lokasi lagi.",
     akurasi_tidak_valid: "Akurasi lokasi tidak valid. Coba ambil lokasi kembali.",
@@ -150,7 +189,11 @@
     document.querySelectorAll("[data-view]").forEach((button) => {
       button.classList.toggle("on", button.dataset.view === name);
     });
-    if (name === "attend") sizeCanvas();
+    if (name === "attend" && !state.sessionId && !scanFlow) {
+      $("#session-code-field").hidden = false;
+      $("#attendance-form").hidden = true;
+    }
+    if (name === "attend" && !state.canvasSized) sizeCanvas();
     if (name === "admin") openAdmin();
     window.scrollTo(0, 0);
   }
@@ -166,23 +209,46 @@
       $("#semester-label").textContent = "Semester belum disiapkan";
       $("#student-count").textContent = "0";
       $("#course-count").textContent = "0";
+      $("#home-session-info").textContent = "Semester belum disiapkan.";
       return;
     }
     $("#semester-label").textContent = `${config.term.name} · Kelas ${config.term.class_name}`;
     $("#student-count").textContent = String(config.students.length);
     $("#course-count").textContent = String(config.courses.length);
+    $("#course-first-meeting").max = String(config.term.meetings_per_course);
+    $("#admin-meeting").max = String(config.term.meetings_per_course);
     const courseOptions = config.courses.map((course) => ({
       id: course.id,
       label: `${course.name}${course.day ? ` · ${course.day}` : ""}`,
     }));
     setOptions($("#admin-course"), courseOptions, "Pilih mata kuliah");
     setOptions($("#rekap-course"), courseOptions, "Pilih mata kuliah");
-    setOptions($("#student-name"), config.students.map((student) => ({
-      id: student.id,
-      label: student.name,
-    })), "Pilih nama Anda");
-    $("#session-code-field").hidden = !config.term.require_session_code;
+    configureMeetingRange();
     $("#student-empty").hidden = config.students.length > 0;
+    try {
+      const rememberedId = Number(localStorage.getItem("absensi-student-id"));
+      if (config.students.some((student) => student.id === rememberedId)) {
+        state.selectedStudentId = rememberedId;
+      }
+    } catch (_error) {
+      state.selectedStudentId = null;
+    }
+    renderAttendanceStudents();
+  }
+
+  function configureMeetingRange() {
+    const config = state.config;
+    if (!config || !config.term) return;
+    const selectedCourse = config.courses.find(
+      (course) => course.id === Number($("#admin-course").value),
+    );
+    const minimum = selectedCourse ? selectedCourse.first_meeting_no : 1;
+    const maximum = config.term.meetings_per_course;
+    const input = $("#admin-meeting");
+    input.min = String(minimum);
+    input.max = String(maximum);
+    const current = Number(input.value);
+    if (current < minimum || current > maximum) input.value = String(minimum);
   }
 
   async function loadConfig() {
@@ -190,104 +256,152 @@
       state.config = await api("/config");
       renderConfig();
       await refreshOpenSessions();
+      if (scannedToken) {
+        showView("attend");
+        const token = scannedToken;
+        scannedToken = null;
+        await claimSession(token);
+      }
     } catch (error) {
-      message($("#public-message"), friendly(error));
+      message(scanFlow ? $("#session-claim-message") : $("#home-code-message"), friendly(error));
     }
   }
 
   async function refreshOpenSessions() {
+    if (state.refreshingOpenSessions) return;
+    state.refreshingOpenSessions = true;
     try {
-      const previous = $("#open-session").value;
       const result = await api("/sessions/open");
       state.openSessions = result.sessions;
-      setOptions($("#open-session"), result.sessions.map((item) => ({
-        id: item.id,
-        label: `${item.course_name} · Pertemuan ${item.meeting_no} · tutup ${toWib(item.closes_at)} WIB`,
-      })), result.sessions.length ? "Pilih sesi terbuka" : "Tidak ada sesi terbuka");
-      if (result.sessions.some((item) => String(item.id) === previous)) {
-        $("#open-session").value = previous;
-      }
       updatePublicCountdown();
-      updateSubmitState();
     } catch (error) {
-      message($("#public-message"), friendly(error));
+      message($("#home-code-message"), friendly(error));
+    } finally {
+      state.refreshingOpenSessions = false;
     }
-  }
-
-  function selectedPublicSession() {
-    const id = Number($("#open-session").value);
-    return state.openSessions.find((item) => item.id === id);
   }
 
   function updatePublicCountdown() {
-    const selected = selectedPublicSession();
-    const target = $("#public-countdown");
-    if (!selected) {
-      target.textContent = "Pilih sesi untuk melihat waktu penutupan.";
+    const target = $("#home-session-info");
+    if (!target) return;
+    if (state.openSessions.length === 1) {
+      const [session] = state.openSessions;
+      const remaining = new Date(session.closes_at).getTime() - Date.now();
+      if (remaining <= 0) {
+        target.textContent = "Sesi berakhir. Memuat ulang…";
+        state.openSessions = [];
+        refreshOpenSessions();
+        return;
+      }
+      target.textContent =
+        `${session.course_name} · Pertemuan ${session.meeting_no} · tutup ${toWib(session.closes_at)} WIB`;
       return;
     }
-    const remaining = new Date(selected.closes_at).getTime() - Date.now();
-    if (remaining <= 0) {
-      target.textContent = "Sesi berakhir. Memuat ulang daftar sesi…";
-      refreshOpenSessions();
-      return;
-    }
-    target.textContent = `Berakhir ${toWib(selected.closes_at)} WIB · sisa ${countdown(selected.closes_at)}`;
+    target.textContent = state.openSessions.length
+      ? `Ada ${state.openSessions.length} sesi terbuka. Masukkan kode yang ditampilkan admin.`
+      : "Belum ada sesi terbuka. Masukkan kode setelah admin membuka sesi.";
   }
 
   function updateSubmitState() {
-    const session = selectedPublicSession();
-    const hasCode = !state.config?.term?.require_session_code || /^\d{6}$/.test($("#session-code").value);
-    $("#submit-attendance").disabled = state.sending || !session ||
-      !$("#student-name").value || !hasCode || !state.position || !state.signed;
+    const hasVerification = !state.config?.term?.require_session_code || Boolean(state.ticket);
+    const maxAccuracy = state.config?.max_accuracy_m || 100;
+    $("#submit-attendance").disabled = state.sending || !state.sessionId ||
+      !state.selectedStudentId || !hasVerification || !state.position ||
+      state.position.accuracy > maxAccuracy || !state.signed;
   }
 
   function locationDeniedText(error) {
+    const embeddedBrowser = /FBAN|FBAV|Instagram|Line\/|Telegram|WhatsApp|Messenger/i.test(navigator.userAgent);
+    const browserHint = embeddedBrowser
+      ? " Jika dibuka dari aplikasi lain, salin tautan lalu buka di Chrome atau Safari."
+      : "";
     if (error.code === 1) {
-      return "Izin lokasi ditolak. Android: izinkan Lokasi untuk Chrome di Setelan > Aplikasi > Chrome > Izin. iPhone: Setelan > Privasi & Keamanan > Layanan Lokasi, lalu izinkan Safari. Kembali ke halaman ini dan coba lagi.";
+      return "Izin lokasi ditolak. Android: izinkan Lokasi untuk Chrome di Setelan > Aplikasi > Chrome > Izin. iPhone: Setelan > Privasi & Keamanan > Layanan Lokasi, lalu izinkan Safari. Kembali ke halaman ini dan coba lagi." + browserHint;
     }
-    if (error.code === 2) return "Lokasi belum terbaca. Aktifkan GPS, pindah ke area terbuka, lalu coba lagi.";
-    return "Pencarian lokasi terlalu lama. Periksa GPS dan jaringan, lalu coba lagi.";
+    if (error.code === 2) return "Lokasi belum terbaca. Aktifkan GPS, pindah ke area terbuka, lalu coba lagi." + browserHint;
+    return "Pencarian lokasi terlalu lama. Periksa GPS dan jaringan, lalu coba lagi." + browserHint;
+  }
+
+  const MAX_LOCATION_WAIT_MS = 15000;
+  const MIN_SIGNATURE_STROKE_LENGTH = 40;
+
+  function stopLocationWatch() {
+    if (state.locationWatchId !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(state.locationWatchId);
+    }
+    if (state.locationTimeout) clearTimeout(state.locationTimeout);
+    state.locationWatchId = null;
+    state.locationTimeout = null;
+  }
+
+  function locationFailure(text) {
+    stopLocationWatch();
+    state.position = null;
+    const target = $("#location-status");
+    target.className = "loc no";
+    target.textContent = text;
+    $("#retry-location").hidden = false;
+    updateSubmitState();
   }
 
   function checkLocation() {
+    if (!state.sessionId || (!state.ticket && state.config?.term?.require_session_code)) return;
+    stopLocationWatch();
     const target = $("#location-status");
     state.position = null;
+    state.pendingAttendancePayload = null;
+    $("#retry-location").hidden = true;
     updateSubmitState();
     target.className = "loc";
     target.textContent = "Mencari lokasi GPS…";
     if (!window.isSecureContext && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
-      target.className = "loc no";
-      target.textContent = "Lokasi hanya berfungsi pada HTTPS. Buka situs lewat alamat HTTPS.";
+      locationFailure("Lokasi hanya berfungsi pada HTTPS. Buka situs lewat alamat HTTPS.");
       return;
     }
     if (!navigator.geolocation) {
-      target.className = "loc no";
-      target.textContent = "Perangkat ini tidak menyediakan layanan lokasi.";
+      locationFailure("Perangkat ini tidak menyediakan layanan lokasi.");
       return;
     }
-    navigator.geolocation.getCurrentPosition(
+    let latestAccuracy = null;
+    state.locationWatchId = navigator.geolocation.watchPosition(
       (position) => {
         state.position = {
           lat: position.coords.latitude,
           lng: position.coords.longitude,
           accuracy: position.coords.accuracy,
         };
-        target.className = "loc ok";
-        target.textContent = `Lokasi didapat (akurasi ±${Math.round(position.coords.accuracy)} m). Server akan memeriksa radius kelas.`;
-        updateSubmitState();
+        latestAccuracy = position.coords.accuracy;
+        const maxAccuracy = state.config?.max_accuracy_m || 100;
+        if (latestAccuracy <= maxAccuracy) {
+          stopLocationWatch();
+          target.className = "loc ok";
+          target.textContent = `Lokasi siap · akurasi ±${Math.round(latestAccuracy)} m`;
+          $("#retry-location").hidden = true;
+          updateSubmitState();
+        } else {
+          target.className = "loc";
+          target.textContent = `Mencari akurasi lebih baik · saat ini ±${Math.round(latestAccuracy)} m`;
+          updateSubmitState();
+        }
       },
       (error) => {
-        target.className = "loc no";
-        target.textContent = locationDeniedText(error);
+        locationFailure(locationDeniedText(error));
       },
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: MAX_LOCATION_WAIT_MS },
     );
+    state.locationTimeout = setTimeout(() => {
+      const maxAccuracy = state.config?.max_accuracy_m || 100;
+      const text = latestAccuracy !== null && latestAccuracy > maxAccuracy
+        ? `Akurasi ±${Math.round(latestAccuracy)} m belum cukup. Coba lagi di area terbuka.`
+        : "Pencarian lokasi memakan waktu terlalu lama. Coba lagi.";
+      locationFailure(text);
+    }, MAX_LOCATION_WAIT_MS);
   }
 
   const canvas = $("#signature-pad");
   const context = canvas.getContext("2d");
   let drawing = false;
+  let lastPoint = null;
 
   function sizeCanvas() {
     const rect = canvas.getBoundingClientRect();
@@ -303,6 +417,9 @@
     context.lineJoin = "round";
     context.strokeStyle = "#0a0a12";
     state.signed = false;
+    state.signatureLength = 0;
+    state.pendingAttendancePayload = null;
+    state.canvasSized = true;
     updateSubmitState();
   }
 
@@ -314,20 +431,23 @@
   canvas.addEventListener("pointerdown", (event) => {
     drawing = true;
     canvas.setPointerCapture(event.pointerId);
-    const point = pointerPoint(event);
+    lastPoint = pointerPoint(event);
     context.beginPath();
-    context.moveTo(point.x, point.y);
+    context.moveTo(lastPoint.x, lastPoint.y);
   });
   canvas.addEventListener("pointermove", (event) => {
     if (!drawing) return;
     const point = pointerPoint(event);
     context.lineTo(point.x, point.y);
     context.stroke();
-    state.signed = true;
+    state.signatureLength += Math.hypot(point.x - lastPoint.x, point.y - lastPoint.y);
+    lastPoint = point;
+    state.signed = state.signatureLength >= MIN_SIGNATURE_STROKE_LENGTH;
+    if (state.signed) state.pendingAttendancePayload = null;
     updateSubmitState();
   });
   ["pointerup", "pointercancel", "lostpointercapture"].forEach((eventName) => {
-    canvas.addEventListener(eventName, () => { drawing = false; });
+    canvas.addEventListener(eventName, () => { drawing = false; lastPoint = null; });
   });
 
   async function signatureDataUrl() {
@@ -355,14 +475,169 @@
   }
 
   $("#clear-signature").addEventListener("click", sizeCanvas);
-  $("#check-location").addEventListener("click", checkLocation);
-  $("#open-session").addEventListener("change", updateSubmitState);
-  $("#student-name").addEventListener("change", updateSubmitState);
-  $("#session-code").addEventListener("input", (event) => {
+  $("#retry-location").addEventListener("click", checkLocation);
+  $("#home-session-code").addEventListener("input", (event) => {
     event.target.value = event.target.value.replace(/\D/g, "").slice(0, 6);
-    updateSubmitState();
   });
-  $("#refresh-sessions").addEventListener("click", refreshOpenSessions);
+  $("#session-code-fallback").addEventListener("input", (event) => {
+    event.target.value = event.target.value.replace(/\D/g, "").slice(0, 6);
+  });
+
+  function renderAttendanceStudents() {
+    const config = state.config;
+    const host = $("#attendance-student-list");
+    const search = $("#student-search");
+    if (!host || !search || !config) return;
+    const students = config.students || [];
+    const selected = students.find((student) => student.id === state.selectedStudentId);
+    const remembered = selected && (() => {
+      try {
+        return localStorage.getItem("absensi-student-id") === String(selected.id);
+      } catch (_error) {
+        return false;
+      }
+    })();
+    const reminder = $("#remembered-student");
+    reminder.replaceChildren();
+    if (remembered && !state.studentPickerOpen) {
+      reminder.append(document.createTextNode(`Halo, ${selected.name} · `));
+      const change = document.createElement("button");
+      change.type = "button";
+      change.className = "button secondary small";
+      change.textContent = "Bukan saya?";
+      change.addEventListener("click", () => {
+        state.selectedStudentId = null;
+        state.studentPickerOpen = true;
+        state.pendingAttendancePayload = null;
+        renderAttendanceStudents();
+        updateSubmitState();
+      });
+      reminder.append(change);
+      reminder.hidden = false;
+      search.hidden = true;
+      host.hidden = true;
+      return;
+    }
+    reminder.hidden = true;
+    search.hidden = false;
+    host.hidden = false;
+    const query = search.value.trim().toLocaleLowerCase("id-ID");
+    host.replaceChildren();
+    const visibleStudents = students.filter((student) =>
+      student.name.toLocaleLowerCase("id-ID").includes(query),
+    );
+    for (const student of visibleStudents) {
+      const choice = document.createElement("button");
+      choice.type = "button";
+      choice.className = "student-choice";
+      choice.textContent = student.name;
+      choice.setAttribute("aria-pressed", String(student.id === state.selectedStudentId));
+      choice.addEventListener("click", () => {
+        state.selectedStudentId = student.id;
+        state.studentPickerOpen = false;
+        state.pendingAttendancePayload = null;
+        renderAttendanceStudents();
+        updateSubmitState();
+      });
+      host.append(choice);
+    }
+    $("#student-empty").hidden = visibleStudents.length > 0;
+    $("#student-empty").textContent = students.length
+      ? "Tidak ada nama yang cocok."
+      : "Daftar mahasiswa belum tersedia. Hubungi admin kelas.";
+  }
+
+  $("#student-search").addEventListener("input", renderAttendanceStudents);
+
+  async function claimSession(token = null, codeInput = null, button = null, errorTarget = null) {
+    const input = codeInput || $("#home-session-code");
+    const target = errorTarget || (token ? $("#session-claim-message") : $("#home-code-message"));
+    if (button) button.disabled = true;
+    clearMessage(target);
+    try {
+      const body = token
+        ? { token, device_id: state.deviceId }
+        : { code: input.value.trim(), device_id: state.deviceId };
+      const result = await api("/sessions/claim", { method: "POST", body });
+      state.ticket = result.ticket;
+      state.ticketExpiresAt = Date.now() + result.ticket_expires_in * 1000;
+      state.nextTicketRefreshAt = state.ticketExpiresAt - 60000;
+      state.sessionId = result.session.id;
+      state.sessionInfo = result.session;
+      state.pendingAttendancePayload = null;
+      $("#claimed-session-details").textContent =
+        `${result.session.course_name} · Pertemuan ${result.session.meeting_no} · sesi tutup ${toWib(result.session.closes_at)} WIB`;
+      $("#claimed-session-details").hidden = false;
+      $("#session-code-field").hidden = true;
+      $("#attendance-form").hidden = false;
+      $("#session-code-fallback").value = "";
+      clearMessage($("#session-claim-message"));
+      if (!token) input.value = "";
+      showView("attend");
+      if (!state.canvasSized) sizeCanvas();
+      renderAttendanceStudents();
+      checkLocation();
+      updateSubmitState();
+    } catch (error) {
+      state.ticket = null;
+      state.ticketExpiresAt = 0;
+      if (token) {
+        $("#session-code-field").hidden = false;
+        message($("#session-claim-message"), friendly(error));
+      } else {
+        message(target, friendly(error));
+      }
+      updateSubmitState();
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  $("#home-code-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    claimSession(null, $("#home-session-code"), $("#home-claim-session"), $("#home-code-message"));
+  });
+  $("#claim-session").addEventListener("click", () => {
+    claimSession(
+      null,
+      $("#session-code-fallback"),
+      $("#claim-session"),
+      $("#session-claim-message"),
+    );
+  });
+
+  async function refreshTicket(showError = true) {
+    if (!state.ticket || state.refreshingTicket) return false;
+    state.refreshingTicket = true;
+    state.nextTicketRefreshAt = Date.now() + 30000;
+    try {
+      const result = await api("/sessions/refresh", {
+        method: "POST",
+        body: { ticket: state.ticket, device_id: state.deviceId },
+      });
+      state.ticket = result.ticket;
+      state.ticketExpiresAt = Date.now() + result.ticket_expires_in * 1000;
+      state.nextTicketRefreshAt = state.ticketExpiresAt - 60000;
+      if (state.pendingAttendancePayload) state.pendingAttendancePayload.ticket = result.ticket;
+      return true;
+    } catch (error) {
+      if (showError) message($("#public-message"), friendly(error));
+      return false;
+    } finally {
+      state.refreshingTicket = false;
+    }
+  }
+
+  function maybeRefreshTicket() {
+    if (
+      state.ticket
+      && !state.refreshingTicket
+      && Date.now() >= state.ticketExpiresAt - 60000
+      && Date.now() >= state.nextTicketRefreshAt
+    ) {
+      refreshTicket(false);
+    }
+  }
 
   $("#attendance-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -372,32 +647,81 @@
     updateSubmitState();
     clearMessage($("#public-message"));
     try {
-      const signature = await signatureDataUrl();
-      const payload = {
-        session_id: Number($("#open-session").value),
-        student_id: Number($("#student-name").value),
-        code: $("#session-code").value,
-        lat: state.position.lat,
-        lng: state.position.lng,
-        accuracy: state.position.accuracy,
-        signature,
-        device_id: state.deviceId,
-      };
-      const result = await api("/attendance", { method: "POST", body: payload });
-      message($("#public-message"), `Absensi tercatat pukul ${toWib(result.created_at)} WIB. Terima kasih.`, "ok");
+      if (!state.pendingAttendancePayload) {
+        const payload = {
+          session_id: state.sessionId,
+          student_id: state.selectedStudentId,
+          lat: state.position.lat,
+          lng: state.position.lng,
+          accuracy: state.position.accuracy,
+          signature: await signatureDataUrl(),
+          device_id: state.deviceId,
+        };
+        if (state.ticket) payload.ticket = state.ticket;
+        state.pendingAttendancePayload = payload;
+      }
+      const result = await api("/attendance", {
+        method: "POST",
+        body: state.pendingAttendancePayload,
+      });
+      try {
+        localStorage.setItem("absensi-student-id", String(state.selectedStudentId));
+      } catch (_error) {
+        // Remembering the student is optional when storage is unavailable.
+      }
+      stopLocationWatch();
       state.position = null;
-      sizeCanvas();
-      $("#session-code").value = "";
-      $("#location-status").className = "loc";
-      $("#location-status").textContent = "Lokasi perlu dicek kembali untuk pengiriman berikutnya.";
+      state.ticket = null;
+      state.pendingAttendancePayload = null;
+      $("#success-details").textContent =
+        `${state.sessionInfo.course_name} · Pertemuan ${state.sessionInfo.meeting_no}`;
+      $("#success-time").textContent = `Tercatat ${toWib(result.created_at)} WIB`;
+      $("#debug-success-time").hidden = !debugTimer;
+      $("#debug-success-time").textContent =
+        `Waktu alur: ${((performance.now() - pageOpenedAt) / 1000).toFixed(1)} detik`;
+      showView("success");
       await refreshOpenSessions();
     } catch (error) {
-      message($("#public-message"), friendly(error));
+      if (error.code === "tiket_kedaluwarsa" && state.ticket) {
+        const refreshed = await refreshTicket(false);
+        if (refreshed && state.pendingAttendancePayload) {
+          message($("#public-message"), "Verifikasi sesi diperbarui. Kirim ulang absensi.", "ok");
+        } else {
+          message($("#public-message"), friendly(error));
+        }
+      } else {
+        message($("#public-message"), friendly(error));
+      }
+      if (error.network || error.status >= 500) {
+        $("#submit-attendance").textContent = "Coba kirim lagi";
+      }
+      if (error.code === "di_luar_radius" || error.code === "akurasi_buruk") {
+        locationFailure(friendly(error));
+      }
     } finally {
       state.sending = false;
-      $("#submit-attendance").textContent = "Kirim absensi";
+      if ($("#submit-attendance").textContent === "Mengirim…") {
+        $("#submit-attendance").textContent = "Kirim absensi";
+      }
       updateSubmitState();
     }
+  });
+
+  $("#finish-attendance").addEventListener("click", () => {
+    if (scanFlow) {
+      window.location.assign("/");
+      return;
+    }
+    state.sessionId = null;
+    state.sessionInfo = null;
+    state.selectedStudentId = null;
+    state.studentPickerOpen = false;
+    state.position = null;
+    state.ticket = null;
+    $("#claimed-session-details").hidden = true;
+    $("#location-status").className = "loc";
+    $("#location-status").textContent = "Lokasi dimulai setelah sesi diverifikasi.";
+    navigate("home");
   });
 
   function populateAdminCourseSelects() {
@@ -531,23 +855,81 @@
       host.replaceChildren();
       if (!result.sessions.length) {
         host.textContent = "Belum ada sesi.";
-        return;
+      } else {
+        for (const item of result.sessions) {
+          const row = document.createElement("div");
+          row.className = "session-row";
+          const title = document.createElement("strong");
+          title.textContent = `${item.course_name} · Pertemuan ${item.meeting_no}`;
+          const details = document.createElement("span");
+          details.textContent = `${item.status === "open" ? "Terbuka" : "Ditutup"} · ${toWib(item.opens_at)}–${toWib(item.closes_at)} WIB`;
+          row.append(title, details);
+          host.append(row);
+        }
       }
-      for (const item of result.sessions) {
-        const row = document.createElement("div");
-        row.className = "session-row";
-        const title = document.createElement("strong");
-        title.textContent = `${item.course_name} · Pertemuan ${item.meeting_no}`;
-        const details = document.createElement("span");
-        details.textContent = `${item.status === "open" ? "Terbuka" : "Ditutup"} · ${toWib(item.opens_at)}–${toWib(item.closes_at)} WIB`;
-        row.append(title, details);
-        host.append(row);
-      }
+      await loadSessionSuggestion();
     } catch (error) {
       message($("#admin-message"), friendly(error));
       if (error.status === 401) setAdminState(null);
     }
   }
+
+  async function loadSessionSuggestion() {
+    try {
+      const result = await api("/admin/sessions/suggest");
+      state.sessionSuggestion = result.suggestion;
+      state.editingSessionSuggestion = false;
+      const suggestion = state.sessionSuggestion;
+      if (suggestion) {
+        $("#session-suggestion-label").textContent =
+          `Jadwal saat ini cocok dengan ${suggestion.course_name} · Pertemuan ${suggestion.meeting_no}.`;
+        $("#quick-open-session").textContent =
+          `Buka sesi ${suggestion.course_name} · Pertemuan ${suggestion.meeting_no}`;
+        $("#quick-open-session").hidden = false;
+        $("#change-session-form").hidden = false;
+        $("#change-session-form").textContent = "Ganti";
+        $("#admin-session-form").hidden = true;
+      } else {
+        $("#session-suggestion-label").textContent =
+          "Tidak ada jadwal yang cocok sekarang. Buka sesi secara manual.";
+        $("#quick-open-session").hidden = true;
+        $("#change-session-form").hidden = true;
+        $("#admin-session-form").hidden = false;
+      }
+    } catch (error) {
+      $("#session-suggestion-label").textContent =
+        "Saran jadwal tidak tersedia. Buka sesi secara manual.";
+      $("#quick-open-session").hidden = true;
+      $("#change-session-form").hidden = true;
+      $("#admin-session-form").hidden = false;
+      message($("#admin-message"), friendly(error));
+    }
+  }
+
+  $("#change-session-form").addEventListener("click", () => {
+    const suggestion = state.sessionSuggestion;
+    state.editingSessionSuggestion = !state.editingSessionSuggestion;
+    const editing = state.editingSessionSuggestion;
+    $("#admin-session-form").hidden = !editing;
+    $("#quick-open-session").hidden = editing;
+    $("#change-session-form").textContent = editing ? "Kembali" : "Ganti";
+    if (editing && suggestion) {
+      $("#admin-course").value = String(suggestion.course_id);
+      $("#admin-meeting").value = String(suggestion.meeting_no);
+    }
+  });
+
+  $("#quick-open-session").addEventListener("click", () => {
+    const suggestion = state.sessionSuggestion;
+    if (suggestion) {
+      createAdminSession(
+        suggestion.course_id,
+        suggestion.meeting_no,
+        $("#quick-open-session"),
+        true,
+      );
+    }
+  });
 
   function updateAdminCountdown() {
     const active = state.adminSession;
@@ -559,19 +941,143 @@
     if (remaining <= 0) $("#close-admin-session").disabled = true;
   }
 
-  $("#admin-session-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
+  function releaseProjectorQr() {
+    if (state.projectorObjectUrl) URL.revokeObjectURL(state.projectorObjectUrl);
+    state.projectorObjectUrl = null;
+    $("#projector-qr").removeAttribute("src");
+  }
+
+  async function loadProjectorQr() {
+    if (!state.adminSession || state.projectorQrLoading) return;
+    state.projectorQrLoading = true;
+    try {
+      const qr = await api(`/admin/sessions/${state.adminSession.id}/qr`);
+      releaseProjectorQr();
+      state.projectorObjectUrl = URL.createObjectURL(
+        new Blob([qr.svg], { type: "image/svg+xml" }),
+      );
+      $("#projector-qr").src = state.projectorObjectUrl;
+      state.projectorRefreshAt = qr.rotate_seconds === 0
+        ? Number.POSITIVE_INFINITY
+        : Date.now() + qr.expires_in * 1000;
+      const hostname = new URL(qr.url).hostname.toLowerCase();
+      const localOrigin = hostname === "localhost" || hostname === "127.0.0.1";
+      $("#projector-warning").hidden = !localOrigin;
+      $("#projector-warning").textContent = localOrigin
+        ? "QR ini hanya bisa dibuka di komputer ini; buka halaman admin lewat alamat publik/tunnel."
+        : "";
+    } catch (error) {
+      $("#projector-status").textContent = friendly(error);
+      state.projectorRefreshAt = Date.now() + 5000;
+    } finally {
+      state.projectorQrLoading = false;
+    }
+  }
+
+  async function pollProjectorStatus() {
+    if (!state.adminSession) return;
+    try {
+      const result = await api(`/admin/sessions/${state.adminSession.id}/status`);
+      $("#projector-attendance-count").textContent =
+        `Hadir ${result.attendance_count} dari ${result.total_students}`;
+      $("#projector-last-attendance").textContent = result.last_student_name
+        ? `Terakhir hadir: ${result.last_student_name}`
+        : "Belum ada yang hadir.";
+      if (result.status !== "open") {
+        $("#projector-status").textContent = "Sesi sudah ditutup atau kedaluwarsa.";
+        $("#close-projector-session").disabled = true;
+      } else {
+        $("#projector-status").textContent = "Sesi terbuka. Pindai QR atau gunakan kode cadangan.";
+        $("#close-projector-session").disabled = false;
+      }
+    } catch (error) {
+      $("#projector-status").textContent = friendly(error);
+    }
+  }
+
+  function updateProjector() {
+    if ($("#projector-screen").hidden || !state.adminSession) return;
+    const now = Date.now();
+    const remaining = Math.max(0, Math.floor((state.projectorRefreshAt - now) / 1000));
+    $("#projector-rotation").textContent = state.projectorRefreshAt === Number.POSITIVE_INFINITY
+      ? "QR tetap · tidak berputar"
+      : `QR berganti dalam ${String(Math.floor(remaining / 60)).padStart(2, "0")}:${String(remaining % 60).padStart(2, "0")}`;
+    $("#projector-close-countdown").textContent = `Sesi ditutup dalam ${countdown(state.adminSession.closes_at)}`;
+    if (state.projectorRefreshAt !== Number.POSITIVE_INFINITY && now >= state.projectorRefreshAt) {
+      state.projectorRefreshAt = Number.POSITIVE_INFINITY;
+      loadProjectorQr();
+    }
+    if (now >= state.projectorStatusAt) {
+      state.projectorStatusAt = now + 5000;
+      pollProjectorStatus();
+    }
+  }
+
+  async function enterProjector() {
+    if (!state.adminSession) return;
+    $("#projector-title").textContent =
+      `${state.adminSession.course_name} · Pertemuan ${state.adminSession.meeting_no}`;
+    $("#projector-code").textContent = state.adminSession.code;
+    $("#projector-screen").hidden = false;
+    state.projectorRefreshAt = 0;
+    state.projectorStatusAt = 0;
+    let fullscreenRequest = null;
+    if (document.documentElement.requestFullscreen) {
+      try {
+        fullscreenRequest = document.documentElement.requestFullscreen();
+      } catch (_error) {
+        $("#projector-status").textContent = "Mode proyektor aktif. Layar penuh tidak diizinkan browser.";
+      }
+    }
+    await loadProjectorQr();
+    await pollProjectorStatus();
+    state.projectorStatusAt = Date.now() + 5000;
+    updateProjector();
+    state.projectorInterval = setInterval(updateProjector, 1000);
+    if (fullscreenRequest) {
+      try {
+        await fullscreenRequest;
+      } catch (_error) {
+        $("#projector-status").textContent = "Mode proyektor aktif. Layar penuh tidak diizinkan browser.";
+      }
+    }
+  }
+
+  async function exitProjector() {
+    $("#projector-screen").hidden = true;
+    if (state.projectorInterval) clearInterval(state.projectorInterval);
+    state.projectorInterval = null;
+    state.projectorRefreshAt = 0;
+    releaseProjectorQr();
+    if (document.fullscreenElement && document.exitFullscreen) {
+      try {
+        await document.exitFullscreen();
+      } catch (_error) {
+        message($("#admin-message"), "Browser tidak dapat keluar dari mode layar penuh.");
+      }
+    }
+  }
+
+  $("#open-projector").addEventListener("click", enterProjector);
+  $("#exit-projector").addEventListener("click", exitProjector);
+  $("#toggle-projector-code").addEventListener("click", (event) => {
+    const hidden = $("#projector-code-container").hidden;
+    $("#projector-code-container").hidden = !hidden;
+    event.currentTarget.textContent = hidden ? "Sembunyikan kode" : "Tampilkan kode";
+  });
+
+  async function createAdminSession(courseId, meetingNo, button, openProjector = false) {
     clearMessage($("#admin-message"));
     $("#session-code-once").hidden = true;
-    const button = $("#open-admin-session");
+    state.adminSession = null;
     button.disabled = true;
     try {
       const result = await api("/admin/sessions", {
         method: "POST",
         csrf: true,
         body: {
-          course_id: Number($("#admin-course").value),
-          meeting_no: Number($("#admin-meeting").value),
+          course_id: Number(courseId),
+          meeting_no: Number(meetingNo),
           duration_min: Number($("#admin-duration").value || 30),
         },
       });
@@ -581,14 +1087,24 @@
       $("#close-admin-session").disabled = false;
       updateAdminCountdown();
       await loadAdminSessions();
+      if (openProjector) await enterProjector();
     } catch (error) {
       message($("#admin-message"), friendly(error));
     } finally {
       button.disabled = false;
     }
+  }
+
+  $("#admin-session-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    await createAdminSession(
+      Number($("#admin-course").value),
+      Number($("#admin-meeting").value),
+      $("#open-admin-session"),
+    );
   });
 
-  $("#close-admin-session").addEventListener("click", async () => {
+  async function closeAdminSession() {
     if (!state.adminSession) return;
     try {
       await api(`/admin/sessions/${state.adminSession.id}/close`, { method: "POST", csrf: true });
@@ -596,11 +1112,15 @@
       $("#session-code-once").hidden = true;
       $("#admin-session-countdown").textContent = "Sesi ditutup.";
       $("#close-admin-session").disabled = true;
+      await exitProjector();
       await loadAdminSessions();
     } catch (error) {
       message($("#admin-message"), friendly(error));
     }
-  });
+  }
+
+  $("#close-admin-session").addEventListener("click", closeAdminSession);
+  $("#close-projector-session").addEventListener("click", closeAdminSession);
 
   function statusSelect(student, meeting, status) {
     const select = document.createElement("select");
@@ -780,6 +1300,7 @@
         $("#course-day").value = course.day || "";
         $("#course-time").value = course.time || "";
         $("#course-room").value = course.room || "";
+        $("#course-first-meeting").value = course.first_meeting_no || 1;
         $("#course-save").textContent = "Simpan perubahan";
       });
       const remove = document.createElement("button");
@@ -812,6 +1333,7 @@
       day: $("#course-day").value.trim() || null,
       time: $("#course-time").value.trim() || null,
       room: $("#course-room").value.trim() || null,
+      first_meeting_no: Number($("#course-first-meeting").value),
     };
     try {
       await api(id ? `/admin/courses/${id}` : "/admin/courses", {
@@ -833,6 +1355,7 @@
     $("#course-save").textContent = "Tambah mata kuliah";
   }
   $("#course-cancel").addEventListener("click", resetCourseForm);
+  $("#admin-course").addEventListener("change", configureMeetingRange);
 
   function renderStudents(students) {
     const host = $("#student-list");
@@ -929,21 +1452,6 @@
     $("#location-radius").value = locationData ? locationData.radius_m : 200;
   }
 
-  $("#use-current-location").addEventListener("click", () => {
-    if (!navigator.geolocation) {
-      message($("#admin-message"), "Perangkat ini tidak menyediakan lokasi.");
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        $("#location-lat").value = position.coords.latitude.toFixed(7);
-        $("#location-lng").value = position.coords.longitude.toFixed(7);
-      },
-      (error) => message($("#admin-message"), locationDeniedText(error)),
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 },
-    );
-  });
-
   $("#location-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const id = $("#location-id").value;
@@ -976,7 +1484,8 @@
       });
       if (state.config && state.config.term) {
         state.config.term.require_session_code = $("#setting-require-code").checked;
-        $("#session-code-field").hidden = !$("#setting-require-code").checked;
+        $("#session-code-field").hidden =
+          !$("#setting-require-code").checked || Boolean(state.ticket);
       }
       message($("#admin-message"), "Pengaturan tersimpan.", "ok");
     } catch (error) {
@@ -1005,10 +1514,20 @@
     if (!state.signed && !$("#view-attend").hidden) sizeCanvas();
   });
 
+  $("#debug-elapsed").hidden = !debugTimer;
+  if (debugTimer) {
+    setInterval(() => {
+      if (!$("#view-attend").hidden) {
+        $("#debug-elapsed").textContent =
+          `Waktu sejak halaman dibuka: ${((performance.now() - pageOpenedAt) / 1000).toFixed(1)} detik`;
+      }
+    }, 250);
+  }
   setInterval(updatePublicCountdown, 1000);
   setInterval(updateAdminCountdown, 1000);
+  setInterval(maybeRefreshTicket, 10000);
   setInterval(() => {
-    if (location.hash === "#attend") refreshOpenSessions();
+    if (!location.hash || location.hash === "#home") refreshOpenSessions();
   }, 30000);
   loadConfig();
   showView(location.hash.slice(1) || "home");
